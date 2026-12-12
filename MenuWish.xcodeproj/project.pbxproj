@@ -34,6 +34,8 @@
 		0B0B00000000000000000214 /* UpdateDownload.swift */ = {isa = PBXBuildFile; fileRef = 0B0B00000000000000000114; };
 		0B0B00000000000000000215 /* UpdateDownloadWindow.swift */ = {isa = PBXBuildFile; fileRef = 0B0B00000000000000000115; };
 		0B0B00000000000000000216 /* UsageMilestones.swift */ = {isa = PBXBuildFile; fileRef = 0B0B00000000000000000116; };
+		0B0B00000000000000000219 /* AppIconController.swift */ = {isa = PBXBuildFile; fileRef = 0B0B00000000000000000119; };
+		0B0B0000000000000000021C /* UsageHeatmapView.swift */ = {isa = PBXBuildFile; fileRef = 0B0B0000000000000000011B; };
 		0B0B00000000000000000217 /* AppIcons */ = {isa = PBXBuildFile; fileRef = 0B0B00000000000000000117; };
 /* End PBXBuildFile section */
 
@@ -93,6 +95,8 @@
 		0B0B00000000000000000114 /* UpdateDownload.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MenuWish/UpdateDownload.swift; sourceTree = SOURCE_ROOT; };
 		0B0B00000000000000000115 /* UpdateDownloadWindow.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MenuWish/UpdateDownloadWindow.swift; sourceTree = SOURCE_ROOT; };
 		0B0B00000000000000000116 /* UsageMilestones.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MenuWish/UsageMilestones.swift; sourceTree = SOURCE_ROOT; };
+		0B0B00000000000000000119 /* AppIconController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MenuWish/AppIconController.swift; sourceTree = SOURCE_ROOT; };
+		0B0B0000000000000000011B /* UsageHeatmapView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MenuWish/UsageHeatmapView.swift; sourceTree = SOURCE_ROOT; };
 		0B0B00000000000000000117 /* AppIcons */ = {isa = PBXFileReference; lastKnownFileType = folder; path = "MenuWish/Resources/AppIcons"; sourceTree = SOURCE_ROOT; };
 /* End PBXFileReference section */
 
@@ -129,6 +133,8 @@
 				0B0B00000000000000000114 /* UpdateDownload.swift */,
 				0B0B00000000000000000115 /* UpdateDownloadWindow.swift */,
 				0B0B00000000000000000116 /* UsageMilestones.swift */,
+				0B0B00000000000000000119 /* AppIconController.swift */,
+				0B0B0000000000000000011B /* UsageHeatmapView.swift */,
 				0B0B00000000000000000103 /* UpdateChecker.swift */,
 				0B0B00000000000000000104 /* Templates */,
 				0B0B00000000000000000117 /* AppIcons */,
@@ -325,6 +331,8 @@
 				0B0B00000000000000000214 /* UpdateDownload.swift */,
 				0B0B00000000000000000215 /* UpdateDownloadWindow.swift */,
 				0B0B00000000000000000216 /* UsageMilestones.swift */,
+				0B0B00000000000000000219 /* AppIconController.swift */,
+				0B0B0000000000000000021C /* UsageHeatmapView.swift */,
 				0B0B00000000000000000203 /* UpdateChecker.swift */,
 				0B0B00000000000000000206 /* ReleaseNotesView.swift */,
 				0B0B00000000000000000202 /* NewFileCreator.swift */,

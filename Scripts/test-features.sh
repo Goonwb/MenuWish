@@ -19,9 +19,11 @@ xcrun swiftc -swift-version 6 -module-cache-path "$ROOT_DIR/build/ModuleCache.no
   "$ROOT_DIR/MenuWish/UpdateDownload.swift" \
   "$ROOT_DIR/Shared/UsageActivity.swift" \
   "$ROOT_DIR/MenuWish/UsageMilestones.swift" \
+  "$ROOT_DIR/MenuWish/AppIconController.swift" \
+  "$ROOT_DIR/MenuWish/UsageHeatmapView.swift" \
   "$ROOT_DIR/MenuWish/ReleaseNotesView.swift" \
   "$ROOT_DIR/Tests/AppKitChecks.swift" -o "$ROOT_DIR/build/appkit-checks"
-"$ROOT_DIR/build/appkit-checks"
+"$ROOT_DIR/build/appkit-checks" "$ROOT_DIR/MenuWish/Resources"
 xcrun swiftc -swift-version 6 -module-cache-path "$ROOT_DIR/build/ModuleCache.noindex" \
   "$ROOT_DIR/MenuWish/UpdateChecker.swift" \
   "$ROOT_DIR/MenuWish/UpdateDownload.swift" \
