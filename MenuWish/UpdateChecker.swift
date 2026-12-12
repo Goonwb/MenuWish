@@ -6,20 +6,28 @@ struct ReleaseDetails: Equatable, Sendable {
     // nil means the fallback could only retrieve the version; empty means no notes were published.
     let notes: String?
     var installer: ReleaseInstaller? = nil
+
+    var displayVersion: String {
+        UpdateChecker.normalizedVersionString(version)
+    }
 }
 
-enum UpdateCheckResult: Equatable {
+enum UpdateCheckResult: Equatable, Sendable {
     case available(ReleaseDetails)
     case upToDate(ReleaseDetails)
     case noRelease
 }
 
-enum UpdateCheckError: Error {
+enum UpdateCheckError: Error, Sendable {
     case httpStatus(Int)
     case invalidRelease
+    case invalidResponse
 }
 
 enum UpdateChecker {
+    static let repositoryURL = URL(string: "https://github.com/Goonwb/MenuWish")!
+    static let latestReleaseAPIURL = URL(string: "https://api.github.com/repos/Goonwb/MenuWish/releases/latest")!
+
     private struct Release: Decodable {
         let tag_name: String
         let html_url: URL
@@ -27,6 +35,72 @@ enum UpdateChecker {
         let prerelease: Bool
         let body: String?
         let assets: [ReleaseInstaller.Asset]?
+    }
+
+    static func checkLatestRelease(currentVersion: String) async throws -> UpdateCheckResult {
+        try Task.checkCancellation()
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.timeoutIntervalForRequest = 20
+        configuration.timeoutIntervalForResource = 30
+        let session = URLSession(configuration: configuration)
+        defer { session.invalidateAndCancel() }
+
+        var request = URLRequest(url: latestReleaseAPIURL, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 20)
+        request.setValue("MenuWish/\(currentVersion)", forHTTPHeaderField: "User-Agent")
+        request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
+
+        let (data, response) = try await session.data(for: request)
+        try Task.checkCancellation()
+        guard let http = response as? HTTPURLResponse else {
+            throw UpdateCheckError.invalidResponse
+        }
+
+        if [403, 429].contains(http.statusCode) {
+            return try await checkViaWebFallback(session: session, currentVersion: currentVersion)
+        }
+
+        return try result(data: data, statusCode: http.statusCode, currentVersion: currentVersion)
+    }
+
+    private static func checkViaWebFallback(session: URLSession, currentVersion: String) async throws -> UpdateCheckResult {
+        var headRequest = URLRequest(
+            url: repositoryURL.appendingPathComponent("releases/latest"),
+            cachePolicy: .reloadIgnoringLocalCacheData,
+            timeoutInterval: 20
+        )
+        headRequest.httpMethod = "HEAD"
+        headRequest.setValue("MenuWish/\(currentVersion)", forHTTPHeaderField: "User-Agent")
+
+        let (_, response) = try await session.data(for: headRequest)
+        try Task.checkCancellation()
+        guard let http = response as? HTTPURLResponse else {
+            throw UpdateCheckError.invalidResponse
+        }
+
+        let baseResult = try resultFromRedirect(url: http.url, statusCode: http.statusCode, currentVersion: currentVersion)
+        switch baseResult {
+        case .noRelease:
+            return .noRelease
+        case let .available(details):
+            let notes = await fetchFallbackReleaseNotes(session: session, releasePage: details.page)
+            return .available(ReleaseDetails(version: details.version, page: details.page, notes: notes, installer: nil))
+        case let .upToDate(details):
+            let notes = await fetchFallbackReleaseNotes(session: session, releasePage: details.page)
+            return .upToDate(ReleaseDetails(version: details.version, page: details.page, notes: notes, installer: nil))
+        }
+    }
+
+    private static func fetchFallbackReleaseNotes(session: URLSession, releasePage: URL) async -> String? {
+        let request = URLRequest(
+            url: repositoryURL.appendingPathComponent("releases.atom"),
+            cachePolicy: .reloadIgnoringLocalCacheData,
+            timeoutInterval: 10
+        )
+        guard let (data, response) = try? await session.data(for: request),
+              (response as? HTTPURLResponse)?.statusCode == 200 else {
+            return nil
+        }
+        return notesFromFeed(data: data, releasePage: releasePage)
     }
 
     static func result(data: Data, statusCode: Int, currentVersion: String) throws -> UpdateCheckResult {
@@ -40,9 +114,15 @@ enum UpdateChecker {
               versionParts(release.tag_name) != nil else {
             throw UpdateCheckError.invalidRelease
         }
-        let details = ReleaseDetails(version: release.tag_name, page: release.html_url,
+        let installers = (release.assets ?? []).compactMap { ReleaseInstaller(asset: $0, tag: release.tag_name) }
+        // Prefer ZIP when available (faster extraction without mounting a disk image), otherwise use DMG.
+        let installer = installers.first(where: { $0.kind == .zip }) ?? installers.first
+        let details = ReleaseDetails(
+            version: release.tag_name,
+            page: release.html_url,
             notes: release.body?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "",
-            installer: release.assets?.compactMap { ReleaseInstaller(asset: $0, tag: release.tag_name) }.first)
+            installer: installer
+        )
         return try compare(details, currentVersion: currentVersion)
     }
 

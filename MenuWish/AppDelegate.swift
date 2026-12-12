@@ -1,5 +1,7 @@
 import AppKit
 import Carbon
+import QuartzCore
+import UserNotifications
 
 private enum MenuWishPreferences {
     static let suiteName = "com.codex.RightMenuMini.shared"
@@ -7,6 +9,7 @@ private enum MenuWishPreferences {
     static let isTerminalEnabled = "isTerminalEnabled"
     static let isCopyPathEnabled = "isCopyPathEnabled"
     static let isGroupedMenuEnabled = "isGroupedMenuEnabled"
+    static let isAutoUpdateCheckEnabled = "isAutoUpdateCheckEnabled"
     static let languageMode = "languageMode"
     static let appearanceMode = "appearanceMode"
     static let collapsedActionCategories = "collapsedActionCategories"
@@ -23,7 +26,8 @@ private enum MenuWishPreferences {
         isMenuEnabled: true,
         isTerminalEnabled: true,
         isCopyPathEnabled: true,
-        isGroupedMenuEnabled: false
+        isGroupedMenuEnabled: false,
+        isAutoUpdateCheckEnabled: true
     ]) { _, value in value }
     static let stringDefaultValues: [String: String] = [
         languageMode: systemValue,
@@ -133,7 +137,7 @@ private enum AppText {
 
 
 @MainActor
-final class AppDelegate: NSObject, NSApplicationDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDelegate {
     private enum SidebarTab {
         case general
         case actions
@@ -162,13 +166,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let extensionBundleIdentifier = "com.codex.RightMenuMini.FinderExtension"
     private let sidebarWidth: CGFloat = 220
     private let contentWidth: CGFloat = 540
-    private let repositoryURL = URL(string: "https://github.com/Goonwb/MenuWish")!
-    private let latestReleaseAPIURL = URL(string: "https://api.github.com/repos/Goonwb/MenuWish/releases/latest")!
+    private let repositoryURL = UpdateChecker.repositoryURL
     private var window: NSWindow?
     private var statusItem: NSStatusItem?
     private var statusMenuAuthorizationItem: NSMenuItem?
     private var receivedActionURL = false
     private let preferences = MenuWishPreferences.store()
+    private let usageMilestones = UsageMilestoneStore()
     private var currentTab: SidebarTab = .general
     private var reorderSheet: NSWindow?
     private var draftLayout = MenuLayout()
@@ -214,15 +218,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var authorizationButton: NSButton?
     private var updateStatusLabel: NSTextField?
     private var updateCheckButton: NSButton?
+    private var autoUpdateSwitch: NSSwitch?
+    private var autoUpdateCheckTimer: Timer?
+    private var backgroundUpdateCheckTask: Task<Void, Never>?
     private var isCheckingForUpdates = false
-    private var releaseAlert: NSAlert?
-    private var updateDownloadWindow: UpdateDownloadWindow?
+    private var updateWindowController: UpdateWindowController?
     private var appliedDisplayLocation = AppDisplayLocation.menuBar
     private var versionBadge: NSView?
     private var versionBadgeLabel: NSTextField?
     private var layoutSegmentControl: NSSegmentedControl?
     private var reorderActionsButton: NSButton?
     private var sidebarBrandLabel: NSTextField?
+    private var postUpdateBanner: NSView?
     private var previewStageView: NSView?
     private var previewMenuContainer: NSView?
     private var previewModeLabel: NSTextField?
@@ -240,19 +247,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         preferences.register(defaults: MenuWishPreferences.registeredDefaults)
         MenuWishPreferences.mirrorValues(from: preferences)
-        registerFinderExtension()
+        usageMilestones.handleAppLaunch(currentVersion: currentVersionString)
         applyAppearancePreference()
         if let bundledIcon = bundledApplicationIconImage() {
             NSApp.applicationIconImage = bundledIcon
         }
+        registerFinderExtension()
         applyDisplayLocation()
-
+        if canUseUserNotifications {
+            UNUserNotificationCenter.current().delegate = self
+        }
 
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
             guard let self, !self.receivedActionURL else {
                 return
             }
             self.showWindow()
+            self.configureAutoUpdateScheduler()
         }
     }
 
@@ -321,6 +332,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         sidebarButtons.removeAll()
         updateStatusLabel = nil
         updateCheckButton = nil
+        autoUpdateSwitch = nil
+        postUpdateBanner = nil
         versionBadge = nil
         versionBadgeLabel = nil
 
@@ -516,6 +529,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         authorizationButton = nil
         updateStatusLabel = nil
         updateCheckButton = nil
+        autoUpdateSwitch = nil
+        postUpdateBanner = nil
         versionBadge = nil
         versionBadgeLabel = nil
         layoutSegmentControl = nil
@@ -769,14 +784,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             symbol: "info.circle",
             title: AppText.localized("当前版本", "Current Version"),
             version: currentVersionString,
-            detail: AppText.localized("可检查最新版本与发布日志", "Check latest version and release notes"),
-            buttonTitle: AppText.localized("检查", "Check"),
+            detail: AppText.localized("可检查最新版本并自动安装更新", "Check for updates and install automatically"),
+            buttonTitle: AppText.localized("检查更新", "Check"),
             action: #selector(checkForUpdates)
         )
         updateStatusLabel = versionRow.detailLabel
         updateCheckButton = versionRow.button
         refreshUpdateControls()
 
+        let autoUpdateRow = autoUpdateToggleRow()
         let githubRow = settingsButtonRow(
             symbol: "github",
             title: "GitHub",
@@ -788,10 +804,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let projectSection = sectionTitle(AppText.localized("关于", "About"), key: "section.about")
         let projectPanel = settingsPanel(rows: [
             versionRow.row,
+            autoUpdateRow,
             githubRow.row
         ])
 
-        let stack = NSStackView(views: [
+        var views: [NSView] = []
+        var bannerView: NSView?
+        if usageMilestones.shouldShowPostUpdateBanner(for: currentVersionString) {
+            let banner = postUpdateWelcomeBanner()
+            bannerView = banner
+            views.append(banner)
+        }
+        views.append(contentsOf: [
             statusSection,
             statusPanel,
             preferencesSection,
@@ -799,9 +823,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             projectSection,
             projectPanel
         ])
+
+        let stack = NSStackView(views: views)
         stack.orientation = .vertical
         stack.alignment = .width
         stack.spacing = 0
+        stack.detachesHiddenViews = true
+        if let bannerView {
+            stack.setCustomSpacing(20, after: bannerView)
+        }
         stack.setCustomSpacing(10, after: statusSection)
         stack.setCustomSpacing(24, after: statusPanel)
         stack.setCustomSpacing(10, after: preferencesSection)
@@ -814,6 +844,76 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         ])
 
         return stack
+    }
+
+    private func autoUpdateToggleRow() -> NSView {
+        let row = NSView()
+        row.translatesAutoresizingMaskIntoConstraints = false
+
+        let color = iconColor(forSymbol: "bell.badge")
+        let iconTile = NSView()
+        iconTile.translatesAutoresizingMaskIntoConstraints = false
+        iconTile.wantsLayer = true
+        iconTile.layer?.cornerRadius = 11
+        iconTile.layer?.cornerCurve = .continuous
+        iconTile.layer?.backgroundColor = tintBackgroundColor(for: color).cgColor
+        registerIconTile(iconTile, color: color)
+
+        let icon = NSImageView()
+        icon.image = NSImage(systemSymbolName: "bell.badge", accessibilityDescription: nil)
+            ?? NSImage(systemSymbolName: "bell", accessibilityDescription: nil)
+        icon.symbolConfiguration = .init(pointSize: 17, weight: .semibold)
+        icon.contentTintColor = color
+        icon.translatesAutoresizingMaskIntoConstraints = false
+        iconTile.addSubview(icon)
+
+        let titleLabel = NSTextField(labelWithString: AppText.localized("自动检查更新", "Automatic Update Checks"))
+        titleLabel.font = .systemFont(ofSize: 13.5, weight: .semibold)
+        titleLabel.textColor = .labelColor
+        titleLabel.lineBreakMode = .byTruncatingTail
+        titleLabel.translatesAutoresizingMaskIntoConstraints = false
+
+        let detailLabel = NSTextField(labelWithString: AppText.localized(
+            "在后台定期检查，发现新版本时发送系统通知",
+            "Check quietly in the background and notify when updates arrive"
+        ))
+        detailLabel.font = .systemFont(ofSize: 11.5)
+        detailLabel.textColor = .secondaryLabelColor
+        detailLabel.lineBreakMode = .byTruncatingTail
+        detailLabel.translatesAutoresizingMaskIntoConstraints = false
+
+        let toggle = NSSwitch()
+        toggle.translatesAutoresizingMaskIntoConstraints = false
+        toggle.target = self
+        toggle.action = #selector(autoUpdateCheckToggled(_:))
+        toggle.state = preferenceValue(for: MenuWishPreferences.isAutoUpdateCheckEnabled) ? .on : .off
+
+        autoUpdateSwitch = toggle
+
+        row.addSubview(iconTile)
+        row.addSubview(titleLabel)
+        row.addSubview(detailLabel)
+        row.addSubview(toggle)
+
+        NSLayoutConstraint.activate([
+            row.heightAnchor.constraint(equalToConstant: 64),
+            iconTile.leadingAnchor.constraint(equalTo: row.leadingAnchor, constant: 18),
+            iconTile.centerYAnchor.constraint(equalTo: row.centerYAnchor),
+            iconTile.widthAnchor.constraint(equalToConstant: 38),
+            iconTile.heightAnchor.constraint(equalToConstant: 38),
+            icon.centerXAnchor.constraint(equalTo: iconTile.centerXAnchor),
+            icon.centerYAnchor.constraint(equalTo: iconTile.centerYAnchor),
+            titleLabel.leadingAnchor.constraint(equalTo: iconTile.trailingAnchor, constant: 16),
+            titleLabel.trailingAnchor.constraint(lessThanOrEqualTo: toggle.leadingAnchor, constant: -14),
+            titleLabel.topAnchor.constraint(equalTo: row.topAnchor, constant: 13),
+            detailLabel.leadingAnchor.constraint(equalTo: titleLabel.leadingAnchor),
+            detailLabel.trailingAnchor.constraint(lessThanOrEqualTo: toggle.leadingAnchor, constant: -14),
+            detailLabel.topAnchor.constraint(equalTo: titleLabel.bottomAnchor, constant: 5),
+            toggle.trailingAnchor.constraint(equalTo: row.trailingAnchor, constant: -18),
+            toggle.centerYAnchor.constraint(equalTo: row.centerYAnchor)
+        ])
+
+        return row
     }
 
     private func actionsContentView() -> NSView {
@@ -2184,6 +2284,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         iconTileColors[ObjectIdentifier(tile)] = color
     }
 
+    private var brandIconGreen: NSColor {
+        NSColor(name: nil) { appearance in
+            let isDark = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+            return isDark
+                ? NSColor(srgbRed: 0.251, green: 0.761, blue: 0.494, alpha: 1.0)
+                : NSColor(srgbRed: 0.090, green: 0.580, blue: 0.369, alpha: 1.0)
+        }
+    }
+
     private func iconColor(forSymbol symbol: String) -> NSColor {
         if let color = MenuWishAssets.actionColor(for: symbol) { return color }
         switch symbol {
@@ -2939,6 +3048,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         NSApp.appearance = appearance
         window?.appearance = appearance
+        updateWindowController?.applyAppearance(appearance)
     }
 
     private func refreshLocalizedInterface() {
@@ -3046,6 +3156,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
 
             refreshSidebarSelectionAppearance()
+            stylePostUpdateBanner()
             versionBadge?.layer?.backgroundColor = versionBadgeBackgroundColor.cgColor
             versionBadge?.layer?.borderColor = versionBadgeBorderColor.cgColor
             versionBadgeLabel?.textColor = .controlAccentColor
@@ -3141,6 +3252,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func refreshPreferenceControls() {
+        autoUpdateSwitch?.state = preferenceValue(for: MenuWishPreferences.isAutoUpdateCheckEnabled) ? .on : .off
         let menuEnabled = preferenceValue(for: MenuWishPreferences.isMenuEnabled)
         let isGrouped = menuDisplayMode != .flat
 
@@ -3418,150 +3530,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func refreshUpdateControls() {
         updateCheckButton?.isEnabled = !isCheckingForUpdates
         updateCheckButton?.title = isCheckingForUpdates
-            ? AppText.localized("检查中…", "Checking…") : AppText.localized("检查", "Check")
+            ? AppText.localized("检查中…", "Checking…") : AppText.localized("检查更新", "Check")
         updateStatusLabel?.stringValue = isCheckingForUpdates
             ? AppText.localized("正在检查 GitHub Releases…", "Checking GitHub Releases…")
-            : AppText.localized("可检查最新版本与发布日志", "Check latest version and release notes")
+            : AppText.localized("可检查最新版本并自动安装更新", "Check for updates and install automatically")
     }
 
     @objc private func checkForUpdates() {
-        if let updateDownloadWindow {
-            updateDownloadWindow.showWindow(nil)
-            updateDownloadWindow.window?.makeKeyAndOrderFront(nil)
+        if let updateWindowController {
+            updateWindowController.bringToFront()
             return
         }
-        if let releaseAlert {
-            releaseAlert.window.makeKeyAndOrderFront(nil)
-            return
-        }
-        guard !isCheckingForUpdates else { return }
-        isCheckingForUpdates = true
-        refreshUpdateControls()
-        performUpdateCheck()
-    }
-
-    private func performUpdateCheck(useWebFallback: Bool = false) {
-        let url = useWebFallback ? repositoryURL.appendingPathComponent("releases/latest") : latestReleaseAPIURL
-        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 20)
-        if useWebFallback { request.httpMethod = "HEAD" }
-        request.setValue("MenuWish/\(currentVersionString)", forHTTPHeaderField: "User-Agent")
-        if !useWebFallback { request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept") }
-        URLSession.shared.dataTask(with: request) { [weak self] data, response, error in
-            DispatchQueue.main.async {
-                guard let self else { return }
-                if !useWebFallback, let response = response as? HTTPURLResponse,
-                   [403, 429].contains(response.statusCode) {
-                    self.performUpdateCheck(useWebFallback: true)
-                    return
-                }
-                if let error {
-                    self.showUpdateFailure(error.localizedDescription)
-                    return
-                }
-                guard let response = response as? HTTPURLResponse else {
-                    self.showUpdateFailure(AppText.localized("无法连接 GitHub。", "Unable to connect to GitHub."))
-                    return
-                }
-                do {
-                    let result = try useWebFallback
-                        ? UpdateChecker.resultFromRedirect(url: response.url, statusCode: response.statusCode, currentVersion: self.currentVersionString)
-                        : UpdateChecker.result(data: data ?? Data(), statusCode: response.statusCode, currentVersion: self.currentVersionString)
-                    if useWebFallback {
-                        self.fetchFallbackReleaseNotes(result)
-                    } else {
-                        self.finishUpdateCheck(result)
-                    }
-                } catch UpdateCheckError.httpStatus(let code) {
-                    let message = [403, 429].contains(code)
-                        ? AppText.localized("GitHub 暂时限制了请求，请稍后再试。", "GitHub is limiting requests. Please try again later.")
-                        : AppText.localized("GitHub 返回 \(code)，请稍后再试。", "GitHub returned \(code). Please try again later.")
-                    self.showUpdateFailure(message)
-                } catch {
-                    self.showUpdateFailure(AppText.localized("无法读取有效的版本信息，请稍后再试。", "Unable to read valid release information. Please try again later."))
-                }
+        let controller = UpdateWindowController(
+            currentVersion: currentVersionString,
+            appIcon: bundledApplicationIconImage() ?? NSApp.applicationIconImage,
+            isEnglish: AppText.isEnglish,
+            onCheckStateChanged: { [weak self] isChecking in
+                self?.isCheckingForUpdates = isChecking
+                self?.refreshUpdateControls()
+            },
+            onClose: { [weak self] in
+                self?.updateWindowController = nil
+                self?.isCheckingForUpdates = false
+                self?.refreshUpdateControls()
             }
-        }.resume()
-    }
-
-    private func fetchFallbackReleaseNotes(_ result: UpdateCheckResult) {
-        let release: ReleaseDetails
-        let updateAvailable: Bool
-        switch result {
-        case let .available(details): release = details; updateAvailable = true
-        case let .upToDate(details): release = details; updateAvailable = false
-        case .noRelease: finishUpdateCheck(result); return
-        }
-        let request = URLRequest(url: repositoryURL.appendingPathComponent("releases.atom"),
-            cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 10)
-        URLSession.shared.dataTask(with: request) { [weak self] data, response, error in
-            let notes = error == nil && (response as? HTTPURLResponse)?.statusCode == 200
-                ? data.flatMap { UpdateChecker.notesFromFeed(data: $0, releasePage: release.page) } : nil
-            let details = ReleaseDetails(version: release.version, page: release.page, notes: notes)
-            DispatchQueue.main.async {
-                self?.finishUpdateCheck(updateAvailable ? .available(details) : .upToDate(details))
-            }
-        }.resume()
-    }
-
-    private func finishUpdateCheck(_ result: UpdateCheckResult) {
-        isCheckingForUpdates = false
-        refreshUpdateControls()
-        switch result {
-        case let .available(release): showReleaseAlert(release, updateAvailable: true)
-        case let .upToDate(release): showReleaseAlert(release, updateAvailable: false)
-        case .noRelease:
-            showNativeAlert(title: AppText.localized("暂无可用更新", "No Release Available"),
-                message: AppText.localized("GitHub 上尚无可用的正式发布版本，请稍后再试。", "No stable release is available on GitHub yet. Please try again later."))
-        }
-    }
-
-    private func showUpdateFailure(_ message: String) {
-        isCheckingForUpdates = false
-        refreshUpdateControls()
-        showNativeAlert(title: AppText.localized("检查更新失败", "Unable to Check for Updates"), message: message, style: .warning)
-    }
-
-    private func showReleaseAlert(_ release: ReleaseDetails, updateAvailable: Bool) {
-        let alert = NSAlert()
-        alert.messageText = updateAvailable
-            ? AppText.localized("发现新版本", "A New Version Is Available")
-            : AppText.localized("已是最新版本", "You're Up to Date")
-        alert.informativeText = AppText.localized(
-            "当前版本：\(currentVersionString)\n最新正式版本：\(release.version)",
-            "Current version: \(currentVersionString)\nLatest stable release: \(release.version)")
-        alert.accessoryView = ReleaseNotesView(
-            release: release, isEnglish: AppText.isEnglish)
-        if updateAvailable {
-            alert.addButton(withTitle: release.installer == nil
-                ? AppText.localized("前往下载", "Open Download Page")
-                : AppText.localized("下载更新", "Download Update"))
-            alert.addButton(withTitle: AppText.localized("稍后", "Later"))
-        } else {
-            alert.addButton(withTitle: AppText.localized("好", "OK"))
-            alert.addButton(withTitle: AppText.localized("发布页面", "Release Page"))
-        }
-        NSApp.activate(ignoringOtherApps: true)
-        releaseAlert = alert
-        let completion: (NSApplication.ModalResponse) -> Void = { [weak self] result in
-            self?.releaseAlert = nil
-            if updateAvailable && result == .alertFirstButtonReturn {
-                if let installer = release.installer, let self {
-                    let controller = UpdateDownloadWindow(release: release, installer: installer,
-                        isEnglish: AppText.isEnglish) { [weak self] in self?.updateDownloadWindow = nil }
-                    self.updateDownloadWindow = controller
-                    controller.start()
-                } else {
-                    NSWorkspace.shared.open(release.page)
-                }
-            } else if !updateAvailable && result == .alertSecondButtonReturn {
-                NSWorkspace.shared.open(release.page)
-            }
-        }
-        if let window, window.isVisible {
-            alert.beginSheetModal(for: window, completionHandler: completion)
-        } else {
-            completion(alert.runModal())
-        }
+        )
+        updateWindowController = controller
+        controller.presentAndStartCheck()
     }
 
     private func showNativeAlert(title: String, message: String, style: NSAlert.Style = .informational) {
@@ -3575,8 +3570,269 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         alert.runModal()
     }
 
+    private var canUseUserNotifications: Bool {
+        Bundle.main.bundleURL.pathExtension == "app" && Bundle.main.bundleIdentifier != nil
+    }
+
+    @objc private func autoUpdateCheckToggled(_ sender: NSSwitch) {
+        let enabled = sender.state == .on
+        preferences.set(enabled, forKey: MenuWishPreferences.isAutoUpdateCheckEnabled)
+        preferences.synchronize()
+        MenuWishPreferences.mirrorValues(from: preferences)
+
+        if enabled {
+            requestNotificationAuthorizationIfNeeded()
+            configureAutoUpdateScheduler()
+            performBackgroundUpdateCheck(force: false)
+        } else {
+            autoUpdateCheckTimer?.invalidate()
+            autoUpdateCheckTimer = nil
+            backgroundUpdateCheckTask?.cancel()
+            backgroundUpdateCheckTask = nil
+        }
+    }
+
+    private func configureAutoUpdateScheduler() {
+        autoUpdateCheckTimer?.invalidate()
+        autoUpdateCheckTimer = nil
+
+        guard preferenceValue(for: MenuWishPreferences.isAutoUpdateCheckEnabled) else { return }
+
+        DispatchQueue.main.asyncAfter(deadline: .now() + 6.0) { [weak self] in
+            self?.performBackgroundUpdateCheck(force: false)
+        }
+
+        let timer = Timer(timeInterval: 12 * 3600, repeats: true) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.performBackgroundUpdateCheck(force: false)
+            }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        autoUpdateCheckTimer = timer
+    }
+
+    private func requestNotificationAuthorizationIfNeeded() {
+        guard canUseUserNotifications else { return }
+        Task { @MainActor in
+            _ = try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound])
+        }
+    }
+
+    private func performBackgroundUpdateCheck(force: Bool) {
+        guard preferenceValue(for: MenuWishPreferences.isAutoUpdateCheckEnabled),
+              updateWindowController == nil,
+              backgroundUpdateCheckTask == nil else {
+            return
+        }
+        guard force || usageMilestones.shouldPerformAutoUpdateCheck() else { return }
+
+        let version = currentVersionString
+        backgroundUpdateCheckTask = Task { [weak self] in
+            guard let self else { return }
+            defer { self.backgroundUpdateCheckTask = nil }
+            do {
+                let result = try await UpdateChecker.checkLatestRelease(currentVersion: version)
+                guard !Task.isCancelled else { return }
+                self.usageMilestones.recordAutoUpdateCheck()
+                if case let .available(release) = result,
+                   self.usageMilestones.shouldNotifyUpdate(version: release.displayVersion) {
+                    self.postUpdateAvailableNotification(for: release)
+                }
+            } catch {
+                // Silent failure for background update checks.
+            }
+        }
+    }
+
+    private func postUpdateAvailableNotification(for release: ReleaseDetails) {
+        guard canUseUserNotifications else { return }
+        let targetVersion = release.displayVersion
+        let current = currentVersionString
+        let title = AppText.localized(
+            "发现新版本 MenuWish \(targetVersion)",
+            "MenuWish \(targetVersion) Is Available"
+        )
+        let body = AppText.localized(
+            "当前版本为 \(current)，点击查看更新日志并自动安装。",
+            "You have \(current). Click to view release notes and install."
+        )
+        Task { @MainActor [weak self] in
+            let center = UNUserNotificationCenter.current()
+            guard (try? await center.requestAuthorization(options: [.alert, .sound])) == true else { return }
+            let content = UNMutableNotificationContent()
+            content.title = title
+            content.body = body
+            content.sound = .default
+            content.userInfo = ["action": "open-update"]
+
+            let request = UNNotificationRequest(
+                identifier: "com.codex.MenuWish.update.\(targetVersion)",
+                content: content,
+                trigger: nil
+            )
+            do {
+                try await center.add(request)
+                self?.usageMilestones.recordNotifiedUpdate(version: targetVersion)
+            } catch {
+                // Ignore notification delivery errors silently.
+            }
+        }
+    }
+
+    nonisolated func userNotificationCenter(
+        _ center: UNUserNotificationCenter,
+        willPresent notification: UNNotification,
+        withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void
+    ) {
+        completionHandler([.banner, .sound])
+    }
+
+    nonisolated func userNotificationCenter(
+        _ center: UNUserNotificationCenter,
+        didReceive response: UNNotificationResponse,
+        withCompletionHandler completionHandler: @escaping () -> Void
+    ) {
+        let action = response.notification.request.content.userInfo["action"] as? String
+        if action == "open-update" {
+            Task { @MainActor [weak self] in
+                self?.checkForUpdates()
+            }
+        }
+        completionHandler()
+    }
+
     @objc private func openGitHubProfile() {
         NSWorkspace.shared.open(repositoryURL)
+    }
+
+    @objc private func openGitHubFromBanner() {
+        dismissPostUpdateBanner()
+        NSWorkspace.shared.open(repositoryURL)
+    }
+
+    @objc private func dismissPostUpdateBanner() {
+        usageMilestones.dismissPostUpdateBanner(for: currentVersionString)
+        guard let banner = postUpdateBanner, !banner.isHidden else { return }
+        NSAnimationContext.runAnimationGroup({ context in
+            context.duration = 0.18
+            banner.animator().alphaValue = 0
+        }, completionHandler: { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.postUpdateBanner?.isHidden = true
+                self.postUpdateBanner?.alphaValue = 1
+            }
+        })
+    }
+
+    private func postUpdateWelcomeBanner() -> NSView {
+        let banner = NSView()
+        banner.translatesAutoresizingMaskIntoConstraints = false
+        banner.wantsLayer = true
+        banner.layer?.cornerRadius = 14
+        banner.layer?.cornerCurve = .continuous
+        banner.layer?.borderWidth = 1
+
+        let accent = brandIconGreen
+        let iconTile = NSView()
+        iconTile.translatesAutoresizingMaskIntoConstraints = false
+        iconTile.wantsLayer = true
+        iconTile.layer?.cornerRadius = 10
+        iconTile.layer?.cornerCurve = .continuous
+        iconTile.layer?.backgroundColor = tintBackgroundColor(for: accent).cgColor
+        registerIconTile(iconTile, color: accent)
+
+        let icon = NSImageView()
+        icon.image = MenuWishAssets.image(named: "sparkles", size: NSSize(width: 20, height: 20), tint: accent)
+            ?? NSImage(systemSymbolName: "sparkles", accessibilityDescription: nil)
+        icon.contentTintColor = accent
+        icon.translatesAutoresizingMaskIntoConstraints = false
+        iconTile.addSubview(icon)
+
+        let titleLabel = NSTextField(labelWithString: AppText.localized(
+            "已升级到 MenuWish v\(currentVersionString)",
+            "Updated to MenuWish v\(currentVersionString)"
+        ))
+        titleLabel.font = .systemFont(ofSize: 13, weight: .semibold)
+        titleLabel.textColor = .labelColor
+        titleLabel.lineBreakMode = .byTruncatingTail
+        titleLabel.translatesAutoresizingMaskIntoConstraints = false
+
+        let detailLabel = NSTextField(labelWithString: AppText.localized(
+            "喜欢这次更新的话，欢迎去 GitHub 点颗 Star 鼓励一下 ✨",
+            "Enjoying this update? A GitHub Star means a lot ✨"
+        ))
+        detailLabel.font = .systemFont(ofSize: 11.5)
+        detailLabel.textColor = .secondaryLabelColor
+        detailLabel.lineBreakMode = .byTruncatingTail
+        detailLabel.translatesAutoresizingMaskIntoConstraints = false
+
+        let starButton = NSButton(
+            title: AppText.localized("点个 Star", "Star"),
+            target: self,
+            action: #selector(openGitHubFromBanner)
+        )
+        starButton.bezelStyle = .rounded
+        starButton.controlSize = .regular
+        starButton.translatesAutoresizingMaskIntoConstraints = false
+
+        let dismissButton = NSButton(title: "", target: self, action: #selector(dismissPostUpdateBanner))
+        dismissButton.isBordered = false
+        dismissButton.image = NSImage(systemSymbolName: "xmark", accessibilityDescription: AppText.localized("关闭", "Dismiss"))
+        dismissButton.symbolConfiguration = .init(pointSize: 11, weight: .semibold)
+        dismissButton.contentTintColor = .secondaryLabelColor
+        dismissButton.toolTip = AppText.localized("关闭", "Dismiss")
+        dismissButton.translatesAutoresizingMaskIntoConstraints = false
+
+        banner.addSubview(iconTile)
+        banner.addSubview(titleLabel)
+        banner.addSubview(detailLabel)
+        banner.addSubview(starButton)
+        banner.addSubview(dismissButton)
+
+        NSLayoutConstraint.activate([
+            banner.widthAnchor.constraint(equalToConstant: contentWidth),
+            banner.heightAnchor.constraint(equalToConstant: 64),
+
+            iconTile.leadingAnchor.constraint(equalTo: banner.leadingAnchor, constant: 16),
+            iconTile.centerYAnchor.constraint(equalTo: banner.centerYAnchor),
+            iconTile.widthAnchor.constraint(equalToConstant: 36),
+            iconTile.heightAnchor.constraint(equalToConstant: 36),
+            icon.centerXAnchor.constraint(equalTo: iconTile.centerXAnchor),
+            icon.centerYAnchor.constraint(equalTo: iconTile.centerYAnchor),
+            icon.widthAnchor.constraint(equalToConstant: 20),
+            icon.heightAnchor.constraint(equalToConstant: 20),
+
+            titleLabel.leadingAnchor.constraint(equalTo: iconTile.trailingAnchor, constant: 14),
+            titleLabel.trailingAnchor.constraint(lessThanOrEqualTo: starButton.leadingAnchor, constant: -10),
+            titleLabel.topAnchor.constraint(equalTo: banner.topAnchor, constant: 14),
+
+            detailLabel.leadingAnchor.constraint(equalTo: titleLabel.leadingAnchor),
+            detailLabel.trailingAnchor.constraint(lessThanOrEqualTo: starButton.leadingAnchor, constant: -10),
+            detailLabel.topAnchor.constraint(equalTo: titleLabel.bottomAnchor, constant: 4),
+
+            dismissButton.trailingAnchor.constraint(equalTo: banner.trailingAnchor, constant: -12),
+            dismissButton.centerYAnchor.constraint(equalTo: banner.centerYAnchor),
+            dismissButton.widthAnchor.constraint(equalToConstant: 22),
+            dismissButton.heightAnchor.constraint(equalToConstant: 22),
+
+            starButton.trailingAnchor.constraint(equalTo: dismissButton.leadingAnchor, constant: -6),
+            starButton.centerYAnchor.constraint(equalTo: banner.centerYAnchor),
+            starButton.heightAnchor.constraint(equalToConstant: 28),
+            starButton.widthAnchor.constraint(greaterThanOrEqualToConstant: 66)
+        ])
+
+        postUpdateBanner = banner
+        stylePostUpdateBanner()
+        return banner
+    }
+
+    private func stylePostUpdateBanner() {
+        guard let banner = postUpdateBanner else { return }
+        banner.layer?.backgroundColor = brandIconGreen
+            .withAlphaComponent(usesDarkAppearance ? 0.14 : 0.075).cgColor
+        banner.layer?.borderColor = brandIconGreen
+            .withAlphaComponent(usesDarkAppearance ? 0.32 : 0.22).cgColor
     }
 
     private var currentVersionString: String {
