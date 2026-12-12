@@ -231,7 +231,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     private var sidebarBrandLabel: NSTextField?
     private var postUpdateBanner: NSView?
     private var previewStageView: NSView?
-    private var previewMenuContainer: NSView?
+    private var previewMenuContainer: PreviewStageCanvasView?
     private var previewModeLabel: NSTextField?
     private var previewModePill: NSView?
 
@@ -2493,18 +2493,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         toolbar.addSubview(previewTitle)
         toolbar.addSubview(seg)
 
-        let menuArea = NSView()
+        let menuArea = PreviewStageCanvasView()
         menuArea.translatesAutoresizingMaskIntoConstraints = false
-        menuArea.wantsLayer = true
-        menuArea.layer?.cornerRadius = 10
-        menuArea.layer?.cornerCurve = .continuous
-        menuArea.layer?.backgroundColor = usesDarkAppearance
-            ? NSColor(white: 0.12, alpha: 0.7).cgColor
-            : NSColor(white: 0.96, alpha: 1.0).cgColor
-        menuArea.layer?.borderWidth = 0
-        menuArea.layer?.borderColor = usesDarkAppearance
-            ? NSColor.white.withAlphaComponent(0.08).cgColor
-            : NSColor.black.withAlphaComponent(0.06).cgColor
+        menuArea.updateAppearance(isDark: usesDarkAppearance)
         card.addSubview(toolbar)
         card.addSubview(menuArea)
         self.previewMenuContainer = menuArea
@@ -2567,8 +2558,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         return wrapper
     }
 
-    private func previewMenuIcon(named name: String) -> NSImage? {
-        MenuWishAssets.finderMenuImage(named: name,
+    private func previewMenuIcon(named name: String, highlighted: Bool = false) -> NSImage? {
+        if highlighted {
+            return MenuWishAssets.image(named: name, size: NSSize(width: 16, height: 16), tint: .white)
+                ?? MenuWishAssets.finderMenuImage(named: name,
+                    appearance: window?.effectiveAppearance ?? NSApp.effectiveAppearance)
+        }
+        return MenuWishAssets.finderMenuImage(named: name,
             appearance: window?.effectiveAppearance ?? NSApp.effectiveAppearance)
     }
 
@@ -2591,10 +2587,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         let imgView = NSImageView()
         imgView.image = icon
         imgView.symbolConfiguration = .init(pointSize: 13, weight: .medium)
-        // Finder's baked monochrome images retain their color on selection.
-        // Only the contextual system items use template tinting here.
-        imgView.contentTintColor = icon?.isTemplate == true
-            ? (isDimmed ? .tertiaryLabelColor : .labelColor) : nil
+        // Highlighted rows render white icons; system items use template tinting.
+        imgView.contentTintColor = isHighlighted
+            ? .white
+            : (icon?.isTemplate == true ? (isDimmed ? .tertiaryLabelColor : .labelColor) : nil)
         imgView.translatesAutoresizingMaskIntoConstraints = false
         row.addSubview(imgView)
 
@@ -2676,10 +2672,54 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         return box
     }
 
+    private func alignedSubmenuPreview(
+        parentBox: NSView,
+        parentHeight: CGFloat,
+        subBox: NSView?,
+        subHeight: CGFloat,
+        submenuOffsetY: CGFloat,
+        isServiceEnabled: Bool
+    ) -> NSView {
+        let wrapper = NSView()
+        wrapper.translatesAutoresizingMaskIntoConstraints = false
+        wrapper.alphaValue = isServiceEnabled ? 1 : 0.42
+        wrapper.addSubview(parentBox)
+
+        let totalHeight: CGFloat
+        if let subBox {
+            wrapper.addSubview(subBox)
+            totalHeight = max(parentHeight, submenuOffsetY + subHeight)
+            NSLayoutConstraint.activate([
+                parentBox.leadingAnchor.constraint(equalTo: wrapper.leadingAnchor),
+                parentBox.topAnchor.constraint(equalTo: wrapper.topAnchor),
+
+                subBox.leadingAnchor.constraint(equalTo: parentBox.trailingAnchor, constant: 2),
+                subBox.topAnchor.constraint(equalTo: parentBox.topAnchor, constant: submenuOffsetY),
+                subBox.trailingAnchor.constraint(equalTo: wrapper.trailingAnchor),
+
+                wrapper.heightAnchor.constraint(equalToConstant: totalHeight)
+            ])
+        } else {
+            totalHeight = parentHeight
+            NSLayoutConstraint.activate([
+                parentBox.leadingAnchor.constraint(equalTo: wrapper.leadingAnchor),
+                parentBox.trailingAnchor.constraint(equalTo: wrapper.trailingAnchor),
+                parentBox.topAnchor.constraint(equalTo: wrapper.topAnchor),
+                wrapper.heightAnchor.constraint(equalToConstant: totalHeight)
+            ])
+        }
+        return wrapper
+    }
+
+    private func previewBoxHeight(for rows: [NSView]) -> CGFloat {
+        rows.reduce(CGFloat(10 + max(0, rows.count - 1) * 2)) { $0 + $1.fittingSize.height }
+    }
+
     private func renderCategorizedPreview(in container: NSView, layout: MenuLayout, isServiceEnabled: Bool) {
         let values = Dictionary(uniqueKeysWithValues: MenuAction.allCases.map { ($0.preferenceKey, preferenceValue(for: $0.preferenceKey)) })
         let groups = layout.menuGroups(mode: .categorized, values: values)
-        let selected = groups.first { $0.category == previewCategory } ?? groups.first
+        let selectedIndex = groups.firstIndex { $0.category == previewCategory } ?? (groups.isEmpty ? nil : 0)
+        let selected = selectedIndex.map { groups[$0] }
         if let category = selected?.category { previewCategory = category }
 
         var parentRows: [NSView] = [simulatedMenuItem(
@@ -2687,8 +2727,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             title: AppText.localized("显示简介", "Get Info"), isDimmed: true), simulatedMenuDivider()]
         for group in groups {
             let title = group.title(isEnglish: AppText.isEnglish)
-            let row = simulatedMenuItem(icon: previewMenuIcon(named: "sparkles"),
-                title: title, hasChevron: true, isHighlighted: group.category == previewCategory)
+            let isHighlighted = group.category == previewCategory
+            let row = simulatedMenuItem(icon: previewMenuIcon(named: "sparkles", highlighted: isHighlighted),
+                title: title, hasChevron: true, isHighlighted: isHighlighted)
             let button = NSButton(title: "", target: self, action: #selector(previewCategorySelected(_:)))
             button.isBordered = false
             button.identifier = NSUserInterfaceItemIdentifier(group.category!.rawValue)
@@ -2712,26 +2753,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         parentRows.append(simulatedMenuDivider())
         parentRows.append(simulatedMenuItem(icon: NSImage(systemSymbolName: "wand.and.stars", accessibilityDescription: nil),
             title: AppText.localized("快速操作", "Quick Actions"), hasChevron: true, isDimmed: true))
-        let parent = categorizedPreviewBox(rows: parentRows, width: 220)
-        var boxes: [NSView] = [parent]
+        let parentHeight = previewBoxHeight(for: parentRows)
+        let parent = categorizedPreviewBox(rows: parentRows, width: 200)
+        var subBox: NSView?
+        var subHeight: CGFloat = 0
         if let selected {
             let rows = selected.actions.map { action in
                 simulatedMenuItem(icon: previewMenuIcon(named: action.symbolName),
                     title: action.title(isEnglish: AppText.isEnglish))
             }
-            boxes.append(categorizedPreviewBox(rows: rows, width: 235))
+            subHeight = previewBoxHeight(for: rows)
+            subBox = categorizedPreviewBox(rows: rows, width: 220)
         }
-        let menus = NSStackView(views: boxes)
-        menus.orientation = .horizontal
-        menus.alignment = .top
-        menus.spacing = 4
-        menus.translatesAutoresizingMaskIntoConstraints = false
-        menus.alphaValue = isServiceEnabled ? 1 : 0.42
+        // Align submenu's first row directly with the highlighted category row (Get Info 22 + spacing 2 + divider 7 + spacing 2 = 33).
+        let offsetY = CGFloat(33 + (selectedIndex ?? 0) * 24)
+        let menus = alignedSubmenuPreview(
+            parentBox: parent,
+            parentHeight: parentHeight,
+            subBox: subBox,
+            subHeight: subHeight,
+            submenuOffsetY: offsetY,
+            isServiceEnabled: isServiceEnabled
+        )
         container.addSubview(menus)
         NSLayoutConstraint.activate([
             menus.centerXAnchor.constraint(equalTo: container.centerXAnchor),
-            menus.topAnchor.constraint(equalTo: container.topAnchor, constant: 14),
-            menus.bottomAnchor.constraint(equalTo: container.bottomAnchor, constant: -14)
+            menus.topAnchor.constraint(equalTo: container.topAnchor, constant: 16),
+            menus.bottomAnchor.constraint(equalTo: container.bottomAnchor, constant: -16)
         ])
     }
 
@@ -2744,13 +2792,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     private func renderMenuPreview() {
         guard let container = previewMenuContainer else { return }
         container.subviews.forEach { $0.removeFromSuperview() }
-
-        container.layer?.backgroundColor = usesDarkAppearance
-            ? NSColor(white: 0.12, alpha: 0.7).cgColor
-            : NSColor(white: 0.94, alpha: 0.75).cgColor
-        container.layer?.borderColor = usesDarkAppearance
-            ? NSColor.white.withAlphaComponent(0.08).cgColor
-            : NSColor.black.withAlphaComponent(0.06).cgColor
+        container.updateAppearance(isDark: usesDarkAppearance)
         previewModePill?.layer?.backgroundColor = NSColor.controlAccentColor.withAlphaComponent(usesDarkAppearance ? 0.18 : 0.09).cgColor
 
         let isGrouped = menuDisplayMode != .flat
@@ -2764,170 +2806,106 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         if menuDisplayMode == .categorized {
             renderCategorizedPreview(in: container, layout: layout, isServiceEnabled: isServiceEnabled)
         } else if !isGrouped {
-            let menuBox = simulatedMenuBox()
-            let stack = NSStackView()
-            stack.orientation = .vertical
-            stack.alignment = .width
-            stack.spacing = 2
-            stack.translatesAutoresizingMaskIntoConstraints = false
-
-            let infoItem = simulatedMenuItem(
-                icon: NSImage(systemSymbolName: "info.circle", accessibilityDescription: nil),
-                title: AppText.localized("显示简介", "Get Info"),
-                isDimmed: true
-            )
-            stack.addArrangedSubview(infoItem)
-            stack.addArrangedSubview(simulatedMenuDivider())
+            var rows: [NSView] = [
+                simulatedMenuItem(
+                    icon: NSImage(systemSymbolName: "info.circle", accessibilityDescription: nil),
+                    title: AppText.localized("显示简介", "Get Info"),
+                    isDimmed: true
+                ),
+                simulatedMenuDivider()
+            ]
 
             if enabledActions.isEmpty {
-                let emptyRow = NSView()
-                emptyRow.translatesAutoresizingMaskIntoConstraints = false
-                let emptyLabel = NSTextField(labelWithString: AppText.localized("未启用任何菜单项", "No items enabled"))
-                emptyLabel.font = .systemFont(ofSize: 11.5)
-                emptyLabel.textColor = .tertiaryLabelColor
-                emptyLabel.alignment = .center
-                emptyLabel.translatesAutoresizingMaskIntoConstraints = false
-                emptyRow.addSubview(emptyLabel)
-                NSLayoutConstraint.activate([
-                    emptyRow.heightAnchor.constraint(equalToConstant: 24),
-                    emptyLabel.centerXAnchor.constraint(equalTo: emptyRow.centerXAnchor),
-                    emptyLabel.centerYAnchor.constraint(equalTo: emptyRow.centerYAnchor)
-                ])
-                stack.addArrangedSubview(emptyRow)
+                rows.append(simulatedMenuItem(
+                    icon: nil,
+                    title: AppText.localized("未启用任何菜单项", "No items enabled"),
+                    isDimmed: true
+                ))
             } else {
                 for action in enabledActions {
-                    let img = previewMenuIcon(named: action.symbolName)
-                    let row = simulatedMenuItem(
-                        icon: img,
+                    rows.append(simulatedMenuItem(
+                        icon: previewMenuIcon(named: action.symbolName),
                         title: action.title(isEnglish: AppText.isEnglish)
-                    )
-                    stack.addArrangedSubview(row)
+                    ))
                 }
             }
 
-            stack.addArrangedSubview(simulatedMenuDivider())
-            let quickActionsItem = simulatedMenuItem(
+            rows.append(simulatedMenuDivider())
+            rows.append(simulatedMenuItem(
                 icon: NSImage(systemSymbolName: "wand.and.stars", accessibilityDescription: nil),
                 title: AppText.localized("快速操作", "Quick Actions"),
                 hasChevron: true,
                 isDimmed: true
-            )
-            stack.addArrangedSubview(quickActionsItem)
+            ))
 
-            menuBox.addSubview(stack)
+            let menuBox = categorizedPreviewBox(rows: rows, width: 220)
+            menuBox.alphaValue = isServiceEnabled ? 1.0 : 0.42
             container.addSubview(menuBox)
 
             NSLayoutConstraint.activate([
-                stack.topAnchor.constraint(equalTo: menuBox.topAnchor, constant: 5),
-                stack.bottomAnchor.constraint(equalTo: menuBox.bottomAnchor, constant: -5),
-                stack.leadingAnchor.constraint(equalTo: menuBox.leadingAnchor, constant: 5),
-                stack.trailingAnchor.constraint(equalTo: menuBox.trailingAnchor, constant: -5),
-
-                menuBox.widthAnchor.constraint(equalToConstant: 220),
                 menuBox.centerXAnchor.constraint(equalTo: container.centerXAnchor),
                 menuBox.topAnchor.constraint(equalTo: container.topAnchor, constant: 14),
                 menuBox.bottomAnchor.constraint(equalTo: container.bottomAnchor, constant: -14)
             ])
-
-            menuBox.alphaValue = isServiceEnabled ? 1.0 : 0.42
-
         } else {
-            let parentBox = simulatedMenuBox()
-            let parentStack = NSStackView()
-            parentStack.orientation = .vertical
-            parentStack.alignment = .width
-            parentStack.spacing = 2
-            parentStack.translatesAutoresizingMaskIntoConstraints = false
+            let parentRows: [NSView] = [
+                simulatedMenuItem(
+                    icon: NSImage(systemSymbolName: "info.circle", accessibilityDescription: nil),
+                    title: AppText.localized("显示简介", "Get Info"),
+                    isDimmed: true
+                ),
+                simulatedMenuDivider(),
+                simulatedMenuItem(
+                    icon: previewMenuIcon(named: "sparkles", highlighted: true),
+                    title: "MenuWish",
+                    hasChevron: true,
+                    isHighlighted: true
+                ),
+                simulatedMenuDivider(),
+                simulatedMenuItem(
+                    icon: NSImage(systemSymbolName: "wand.and.stars", accessibilityDescription: nil),
+                    title: AppText.localized("快速操作", "Quick Actions"),
+                    hasChevron: true,
+                    isDimmed: true
+                )
+            ]
 
-            let infoItem = simulatedMenuItem(
-                icon: NSImage(systemSymbolName: "info.circle", accessibilityDescription: nil),
-                title: AppText.localized("显示简介", "Get Info"),
-                isDimmed: true
-            )
-            parentStack.addArrangedSubview(infoItem)
-            parentStack.addArrangedSubview(simulatedMenuDivider())
-
-            let groupItem = simulatedMenuItem(
-                icon: previewMenuIcon(named: "sparkles"),
-                title: "MenuWish",
-                hasChevron: true,
-                isHighlighted: true
-            )
-            parentStack.addArrangedSubview(groupItem)
-            parentStack.addArrangedSubview(simulatedMenuDivider())
-
-            let quickActionsItem = simulatedMenuItem(
-                icon: NSImage(systemSymbolName: "wand.and.stars", accessibilityDescription: nil),
-                title: AppText.localized("快速操作", "Quick Actions"),
-                hasChevron: true,
-                isDimmed: true
-            )
-            parentStack.addArrangedSubview(quickActionsItem)
-
-            parentBox.addSubview(parentStack)
-
-            let subBox = simulatedMenuBox()
-            let subStack = NSStackView()
-            subStack.orientation = .vertical
-            subStack.alignment = .width
-            subStack.spacing = 2
-            subStack.translatesAutoresizingMaskIntoConstraints = false
-
+            let subRows: [NSView]
             if enabledActions.isEmpty {
-                let emptyRow = NSView()
-                emptyRow.translatesAutoresizingMaskIntoConstraints = false
-                let emptyLabel = NSTextField(labelWithString: AppText.localized("未启用任何菜单项", "No items enabled"))
-                emptyLabel.font = .systemFont(ofSize: 11.5)
-                emptyLabel.textColor = .tertiaryLabelColor
-                emptyLabel.alignment = .center
-                emptyLabel.translatesAutoresizingMaskIntoConstraints = false
-                emptyRow.addSubview(emptyLabel)
-                NSLayoutConstraint.activate([
-                    emptyRow.heightAnchor.constraint(equalToConstant: 24),
-                    emptyLabel.centerXAnchor.constraint(equalTo: emptyRow.centerXAnchor),
-                    emptyLabel.centerYAnchor.constraint(equalTo: emptyRow.centerYAnchor)
-                ])
-                subStack.addArrangedSubview(emptyRow)
+                subRows = [simulatedMenuItem(
+                    icon: nil,
+                    title: AppText.localized("未启用任何菜单项", "No items enabled"),
+                    isDimmed: true
+                )]
             } else {
-                for action in enabledActions {
-                    let img = previewMenuIcon(named: action.symbolName)
-                    let row = simulatedMenuItem(
-                        icon: img,
+                subRows = enabledActions.map { action in
+                    simulatedMenuItem(
+                        icon: previewMenuIcon(named: action.symbolName),
                         title: action.title(isEnglish: AppText.isEnglish)
                     )
-                    subStack.addArrangedSubview(row)
                 }
             }
 
-            subBox.addSubview(subStack)
-
-            let groupHStack = NSStackView(views: [parentBox, subBox])
-            groupHStack.orientation = .horizontal
-            groupHStack.alignment = .top
-            groupHStack.spacing = 4
-            groupHStack.translatesAutoresizingMaskIntoConstraints = false
-            container.addSubview(groupHStack)
+            let parentHeight = previewBoxHeight(for: parentRows)
+            let subHeight = previewBoxHeight(for: subRows)
+            let parentBox = categorizedPreviewBox(rows: parentRows, width: 146)
+            let subBox = categorizedPreviewBox(rows: subRows, width: 196)
+            // Align submenu's first item with the highlighted "MenuWish >" row (33pt from parentBox top).
+            let menus = alignedSubmenuPreview(
+                parentBox: parentBox,
+                parentHeight: parentHeight,
+                subBox: subBox,
+                subHeight: subHeight,
+                submenuOffsetY: 33,
+                isServiceEnabled: isServiceEnabled
+            )
+            container.addSubview(menus)
 
             NSLayoutConstraint.activate([
-                parentStack.topAnchor.constraint(equalTo: parentBox.topAnchor, constant: 5),
-                parentStack.bottomAnchor.constraint(equalTo: parentBox.bottomAnchor, constant: -5),
-                parentStack.leadingAnchor.constraint(equalTo: parentBox.leadingAnchor, constant: 5),
-                parentStack.trailingAnchor.constraint(equalTo: parentBox.trailingAnchor, constant: -5),
-                parentBox.widthAnchor.constraint(equalToConstant: 140),
-
-                subStack.topAnchor.constraint(equalTo: subBox.topAnchor, constant: 5),
-                subStack.bottomAnchor.constraint(equalTo: subBox.bottomAnchor, constant: -5),
-                subStack.leadingAnchor.constraint(equalTo: subBox.leadingAnchor, constant: 5),
-                subStack.trailingAnchor.constraint(equalTo: subBox.trailingAnchor, constant: -5),
-                subBox.widthAnchor.constraint(equalToConstant: 190),
-
-                groupHStack.centerXAnchor.constraint(equalTo: container.centerXAnchor),
-                groupHStack.topAnchor.constraint(equalTo: container.topAnchor, constant: 14),
-                groupHStack.bottomAnchor.constraint(equalTo: container.bottomAnchor, constant: -14)
+                menus.centerXAnchor.constraint(equalTo: container.centerXAnchor),
+                menus.topAnchor.constraint(equalTo: container.topAnchor, constant: 16),
+                menus.bottomAnchor.constraint(equalTo: container.bottomAnchor, constant: -16)
             ])
-
-            parentBox.alphaValue = isServiceEnabled ? 1.0 : 0.42
-            subBox.alphaValue = isServiceEnabled ? 1.0 : 0.42
         }
 
         if !isServiceEnabled {
@@ -2943,7 +2921,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
                 ? NSColor.white.withAlphaComponent(0.15).cgColor
                 : NSColor.black.withAlphaComponent(0.12).cgColor
 
-            let statusLabel = NSTextField(labelWithString: AppText.localized("右键菜单服务已暂停", "Context Menu Service Paused"))
+            let statusLabel = NSTextField(labelWithString: AppText.localized("MenuWish 服务已暂停", "MenuWish Service Paused"))
             statusLabel.font = .systemFont(ofSize: 11, weight: .medium)
             statusLabel.textColor = .secondaryLabelColor
             statusLabel.translatesAutoresizingMaskIntoConstraints = false
@@ -4028,6 +4006,52 @@ private final class FlippedDocumentView: NSView {
     override var isFlipped: Bool { true }
 }
 
+
+@MainActor
+private final class PreviewStageCanvasView: NSView {
+    private let gradientLayer = CAGradientLayer()
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        layer?.cornerRadius = 11
+        layer?.cornerCurve = .continuous
+        layer?.borderWidth = 0.5
+        layer?.masksToBounds = true
+        gradientLayer.startPoint = CGPoint(x: 0.5, y: 1.0)
+        gradientLayer.endPoint = CGPoint(x: 0.5, y: 0.0)
+        layer?.insertSublayer(gradientLayer, at: 0)
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func layout() {
+        super.layout()
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        gradientLayer.frame = bounds
+        CATransaction.commit()
+    }
+
+    func updateAppearance(isDark: Bool) {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        if isDark {
+            gradientLayer.colors = [
+                NSColor(srgbRed: 0.145, green: 0.153, blue: 0.173, alpha: 0.86).cgColor,
+                NSColor(srgbRed: 0.102, green: 0.108, blue: 0.125, alpha: 0.92).cgColor
+            ]
+            layer?.borderColor = NSColor.white.withAlphaComponent(0.09).cgColor
+        } else {
+            gradientLayer.colors = [
+                NSColor(srgbRed: 0.969, green: 0.973, blue: 0.980, alpha: 1.0).cgColor,
+                NSColor(srgbRed: 0.925, green: 0.935, blue: 0.953, alpha: 1.0).cgColor
+            ]
+            layer?.borderColor = NSColor.black.withAlphaComponent(0.075).cgColor
+        }
+        CATransaction.commit()
+    }
+}
 
 /// The entire header handles dragging, including its label and grip.
 @MainActor
