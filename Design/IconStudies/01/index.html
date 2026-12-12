@@ -1,0 +1,294 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>MenuWish · 图标初选</title>
+<style>
+  :root {
+    color-scheme: dark;
+    --bg: #1d1d20; --fg: #f7f7fa; --muted: #b0b0b7; --quiet:#898990;
+    --border: #ffffff1c; --hover:#ffffff0b; --panel:#2a2a2e;
+    --accent:#63e4a6; --tint:#61e5a613; --dock:#2e2e31f5; --size:120px;
+  }
+  :root.light {
+    color-scheme: light;
+    --bg: #f7f7f8; --fg: #19191b; --muted: #575962; --quiet:#6f7077;
+    --border:#00000016; --hover:#12151a09; --panel:white;
+    --accent:#067944; --tint:#039f5510; --dock:#fffffff5;
+  }
+  * {box-sizing:border-box}
+  body {margin:0;background:var(--bg);color:var(--fg);font:15px/1.4 -apple-system,BlinkMacSystemFont,"PingFang SC","Helvetica Neue",sans-serif;-webkit-font-smoothing:antialiased}
+  button {color:inherit;cursor:pointer;font:inherit;display:inline-flex;align-items:center;justify-content:center;border:0;background:none;padding:0;-webkit-tap-highlight-color:transparent}
+  button:disabled {opacity:.45;cursor:default}
+  button:focus-visible {outline:3px solid var(--accent);outline-offset:3px}
+  main {width:min(1160px,94vw);margin:0 auto;padding:38px 0 160px}
+  header,.brand,.tools,.segment,.bar,.chosen,.line,.miniatures,dialog footer {display:flex;align-items:center}
+  header,.bar,dialog footer {justify-content:space-between;gap:14px}
+  .brand {gap:14px}
+  h1,h2,p {margin:0}
+  h1 {font-size:26px;letter-spacing:-.6px;font-weight:660}
+  h1 span {font-size:20px;letter-spacing:.02em;margin-left:12px;font-weight:560;color:var(--muted)}
+  .brand p {font-size:13px;color:var(--muted);margin-top:4px}
+  .original {display:block;width:var(--size);height:var(--size);object-fit:contain;transform:scale(1.22)}
+  .brand .original {width:56px;height:56px}
+  .tools,.line {gap:10px}
+  .segment,.basic,.primary {font-size:14px;font-weight:530;border-radius:10px;background:var(--hover);border:1px solid var(--border);height:38px}
+  .segment {padding:3px;gap:2px}
+  .segment button {border-radius:7px;height:30px;padding:0 12px;color:var(--muted);font-variant-numeric:tabular-nums}
+  .segment button[aria-pressed=true] {color:var(--fg);background:var(--panel);box-shadow:0 1px 4px #0002}
+  .basic,.primary {gap:6px;padding:0 14px}
+  .basic:hover,.segment button:hover,.magnify:hover,.close:hover {background:var(--border)}
+  .primary {border:0;background:var(--accent);color:var(--bg);font-weight:620}
+  .primary:not(:disabled):hover {filter:brightness(1.09)}
+  .group {margin-top:34px}
+  .line {margin-bottom:10px}
+  h2 {font-size:15px;font-weight:580;color:var(--muted)}
+  .line::after {content:"";flex:1;height:1px;background:var(--border)}
+  .grid {display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:6px}
+  .item {min-width:0;position:relative}
+  .select {gap:14px;padding:18px 4px 12px;flex-direction:column;width:100%;border:1.5px solid transparent;border-radius:18px;transition:background .14s}
+  .select:hover {background:var(--hover)}
+  .select[aria-pressed=true] {border-color:var(--accent);background:var(--tint)}
+  .art {position:relative;display:block;width:min(var(--size),78%);aspect-ratio:1;overflow:hidden;border-radius:24.5%;isolation:isolate;box-shadow:0 1px 1px #0001,0 4px 8px #00000014;flex:none}
+  .art img {position:absolute;display:block;max-width:none;pointer-events:none;user-select:none}
+  .art::after {content:"";position:absolute;inset:0;box-shadow:inset 0 0 0 1px #ffffff14;border-radius:inherit}
+  .label {font-size:14px;color:var(--muted);line-height:22px}
+  .label b {margin-right:7px;font-size:15px;letter-spacing:.01em;color:var(--fg);font-weight:650;font-variant-numeric:tabular-nums}
+  .select[aria-pressed=true] .label b {color:var(--accent)}
+  .mark,.magnify,.close {position:absolute;display:grid;place-items:center;border-radius:50%}
+  .mark {width:19px;height:19px;left:8px;top:9px;display:none;background:var(--accent);color:var(--bg)}
+  .select[aria-pressed=true] .mark {display:grid}
+  .magnify {top:5px;right:5px;height:30px;width:30px;background:var(--panel);opacity:0;transition:opacity .14s}
+  .item:hover .magnify,.magnify:focus-visible {opacity:1}
+  svg {width:17px;height:17px;stroke:currentColor;stroke-width:1.7;fill:none;stroke-linecap:round;stroke-linejoin:round}
+  .mark svg {width:13px;stroke-width:2.6}
+  .bar {position:fixed;z-index:2;left:50%;transform:translateX(-50%);bottom:20px;width:min(900px,94vw);padding:14px 20px;background:var(--dock);border:1px solid var(--border);border-radius:24px;box-shadow:0 8px 40px #0003;backdrop-filter:blur(24px)}
+  .chosen {gap:16px;--slot:50px}
+  .chosen span,.chosen button {font-size:12px;color:var(--muted);font-weight:560;text-align:center;line-height:1.2}
+  .chosen button {flex-direction:column;position:relative}
+  .chosen .art,.chosen .original,.empty {width:var(--slot);height:var(--slot);margin-bottom:6px}
+  .chosen .fixed {padding-right:16px;border-right:1px solid var(--border)}
+  .empty {border-radius:24%;border:1px dashed var(--quiet);opacity:.52;display:block}
+  .chosen button:hover::after {position:absolute;content:"×";background:#171719;color:white;top:-4px;right:-5px;font-size:16px;width:19px;border-radius:50%}
+  .count {font-size:14px;color:var(--muted);font-variant-numeric:tabular-nums}
+  #status {position:fixed;bottom:134px;left:50%;translate:-50% 0;padding:9px 18px;color:var(--bg);background:var(--fg);font-size:14px;border-radius:14px;white-space:nowrap;z-index:5}
+  #status:empty {display:none}
+  dialog {padding:16px 22px 22px;width:min(460px,94vw);border:1px solid var(--border);border-radius:24px;color:var(--fg);background:var(--bg);text-align:center;box-shadow:0 12px 64px #0005}
+  dialog::backdrop {background:#0008;backdrop-filter:blur(12px)}
+  dialog h2 {font-size:18px;color:var(--fg);line-height:32px}
+  .close {right:14px;top:16px;width:30px;height:30px;background:var(--hover)}
+  #detail>.art {width:min(300px,48vh,90%);margin:22px auto}
+  .miniatures {justify-content:center;gap:26px;margin-bottom:22px;align-items:flex-end}
+  .miniatures small {display:block;margin-top:6px;font-size:12px;color:var(--muted)}
+  .miniatures .art {margin:auto}
+  .miniatures .original {width:64px;height:64px}
+  #toggle {min-width:90px}
+  @media(hover:none) {.magnify {opacity:1}}
+  @media(max-width:900px) {
+    main {padding-top:26px}
+    header {align-items:flex-start;flex-direction:column}
+    .grid {grid-template-columns:repeat(3,minmax(0,1fr))}
+    .chosen {gap:9px;--slot:42px}
+    .chosen .fixed {padding-right:10px}
+    .bar {padding:12px}
+  }
+  @media(max-width:680px) {
+    .group {margin-top:22px}
+    main {padding-bottom:190px}
+    h1 {font-size:22px}
+    h1 span {font-size:17px}
+    .brand .original {width:44px;height:44px}
+    .brand p {font-size:12px}
+    .tools {width:100%;justify-content:space-between;gap:6px}
+    .segment button,.basic {padding:0 9px}
+    .label,.label b {font-size:12px}
+    .label b {margin-right:4px}
+    .select {padding:20px 1px 8px;gap:9px}
+    .magnify {width:26px;height:26px;right:1px;top:1px}
+    .bar {flex-direction:column;gap:8px;bottom:8px;padding:12px 15px}
+    .chosen,.bar .tools {width:100%;justify-content:space-between}
+    .chosen {--slot:min(10.7vw,47px);gap:5px}
+    .chosen .fixed {padding-right:8px}
+    #status {bottom:166px}
+  }
+  .overview main {width:1080px;padding:30px 34px 24px}
+  .overview .bar,.overview .tools,.overview .line,.overview .magnify,.overview .brand p {display:none}
+  .overview header {padding:0 22px 21px;border-bottom:1px solid var(--border)}
+  .overview header::after {content:"36 款初稿  ·  任选 5 款";color:var(--muted);font-size:18px;font-weight:520}
+  .overview h1 {font-size:29px}
+  .overview h1 span {font-size:23px}
+  .overview .brand .original {width:48px;height:48px}
+  .overview .group {margin:0;padding:20px 0 18px}
+  .overview .group+.group {border-top:1px solid var(--border)}
+  .overview .grid {gap:0}
+  .overview .select {gap:11px;padding:0;border:none}
+  .overview .art {width:128px}
+  .overview .label,.overview .label b {font-size:17px}
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <div class="brand">
+      <img class="original" src="../../../MenuWish/Resources/MenuWish.iconset/icon_128x128@2x.png" alt="翡翠原版">
+      <div>
+        <h1>MenuWish<span>图标初选</span></h1>
+        <p>保留翡翠原版，点选 5 款。选好后复制编号发到对话里。</p>
+      </div>
+    </div>
+    <div class="tools">
+      <div class="segment" id="sizes" role="group" aria-label="图标显示大小">
+        <button data-size="32" aria-pressed="false">32 px</button>
+        <button data-size="64" aria-pressed="false">64 px</button>
+        <button data-size="120" aria-pressed="true">大图</button>
+      </div>
+      <button id="theme" class="basic">浅色背景</button>
+    </div>
+  </header>
+  <div id="groups"></div>
+</main>
+<aside class="bar" aria-label="入选图标">
+  <div class="chosen" id="chosen"></div>
+  <div class="tools">
+    <span id="count" class="count"></span>
+    <button class="basic" id="reset">清空</button>
+    <button class="primary" id="copy">复制编号</button>
+  </div>
+</aside>
+<output id="status" aria-live="polite"></output>
+<dialog id="modal" aria-labelledby="heading">
+  <h2 id="heading"></h2>
+  <button class="close" aria-label="关闭" id="close"><svg viewBox="0 0 20 20"><path d="M5 5l10 10M15 5L5 15"/></svg></button>
+  <div id="detail"></div>
+  <footer>
+    <button class="basic" id="prev">← 上一款</button>
+    <button class="primary" id="toggle">选入</button>
+    <button class="basic" id="next">下一款 →</button>
+  </footer>
+</dialog>
+<script>
+// 同一组共用一张原始概念图。坐标只控制视口，不会改变项目里的图标资源。
+const sets = [
+  ['A','鼠标特写', [
+    ['银橙右键',60,32,444,457],['冰蓝果冻',544,32,447,457],['荧光特写',1029,32,452,457],
+    ['奶油方鼠',54,528,452,463],['冰瓷',544,528,448,463],['红宝石轨迹球',1029,528,455,462]]],
+  ['B','弹出菜单', [
+    ['蓝色口袋',56,41,448,449],['折角星光',541,40,451,450],['棱镜菜单',1030,39,449,451],
+    ['工具宝箱',54,526,448,455],['右键菜单',541,526,450,455],['纸上镂空',1029,526,454,455]]],
+  ['C','夜景光标', [
+    ['追星',49,41,451,446],['极光',543,41,451,446],['新月',1037,41,452,446],
+    ['流星',49,530,451,453],['星河倒影',543,530,452,453],['月下帆',1037,530,452,453]]],
+  ['D','复古电子', [
+    ['彩条电视',49,26,461,470],['绿磷终端',536,26,462,470],['柠檬掌机',1026,26,461,470],
+    ['街机按钮',49,524,461,474],['蓝光电台',536,524,462,474],['像素点触',1025,524,462,474]]],
+  ['E','极简星光', [
+    ['橙色日出',56,42,454,458],['金线许愿',538,42,453,459],['三色叠印',1022,42,454,459],
+    ['黑曜星芒',56,525,454,458],['蓝色回声',537,525,454,458],['星形右键',1020,525,457,458]]],
+  ['F','自然奇想', [
+    ['花蕊',63,33,449,462],['瓢虫',543,33,449,462],['天鹅之吻',1023,33,451,462],
+    ['叶上露珠',62,526,450,466],['蝶翼',543,526,449,466],['玉兰',1022,526,453,466]]]
+];
+const $ = id => document.getElementById(id);
+const root = document.documentElement;
+const overview = new URLSearchParams(location.search).has('overview');
+root.classList.toggle('overview',overview);
+const original = document.querySelector('.brand img').outerHTML;
+const list = sets.flatMap(([series,_,rows]) => rows.map(([name,x,y,w,h],i)=>({id:series+(i+1),series,name,x,y,w,h})));
+const byID = new Map(list.map(item=>[item.id,item]));
+const storageKey = 'menuwish.studies.01';
+const limit = 5;
+const selected = new Set();
+if (!overview) {
+  try {
+    for (const id of JSON.parse(localStorage.getItem(storageKey)||'[]'))
+      if (byID.has(id) && selected.size<limit) selected.add(id);
+  } catch {}
+}
+function art({series,x,y,w,h},size) {
+  const pad = 4;
+  w-=pad*2; h-=pad*2;
+  return `<span class="art" ${size?'style="width:'+size+'px"':''}><img src="sheets/${series}.png" draggable="false" alt=""
+    style="width:${153600/w}%;height:${102400/h}%;left:${-100*(x+pad)/w}%;top:${-100*(y+pad)/h}%"></span>`;
+}
+const check = '<span class="mark"><svg viewBox="0 0 20 20"><path d="M3 10l5 5L17 5"/></svg></span>';
+const loupe = '<svg viewBox="0 0 20 20"><circle cx="8" cy="8" r="6"/><path d="M13 13l5 5M8 5v6M5 8h6"/></svg>';
+$('groups').innerHTML = sets.map(([series,name]) =>
+  `<section class="group"><div class="line"><h2>${series}　${name}</h2></div><div class="grid">`+
+  list.filter(item=>item.series===series).map(item=>
+    `<div class="item">
+      <button class="select" id="${item.id}" data-id="${item.id}">${art(item)}
+        <span class="label"><b>${item.id}</b>${item.name}</span>${check}
+      </button>
+      <button class="magnify" data-preview="${item.id}" aria-label="放大 ${item.id} ${item.name}">${loupe}</button>
+    </div>`
+  ).join('')+'</div></section>').join('');
+let timer, current;
+function tell(message) {
+  $('status').textContent=message;
+  clearTimeout(timer);
+  timer=setTimeout(()=>$('status').textContent='',2400);
+}
+function sync() {
+  for (const item of list) $(item.id).setAttribute('aria-pressed',String(selected.has(item.id)));
+  $('chosen').innerHTML = '<span class="fixed">'+original+'翡翠原版</span>'+
+    [...selected].map(id=>`<button data-id="${id}" title="移除 ${id}" aria-label="移除 ${id}">${art(byID.get(id))}${id}</button>`).join('')+
+    Array.from({length:limit-selected.size},()=>'<span aria-hidden="true"><span class="empty"></span>–</span>').join('');
+  $('count').textContent='已选 '+selected.size+' / '+limit;
+  $('copy').disabled=$('reset').disabled=!selected.size;
+  $('toggle').textContent=selected.has(current)?'移除':selected.size===limit?'已选满':'选入';
+  $('toggle').disabled=selected.size===limit && !selected.has(current);
+  $('toggle').title=$('toggle').disabled?'先移除一款再选择':'';
+}
+function persist() {
+  sync();
+  try { localStorage.setItem(storageKey,JSON.stringify([...selected])); } catch {}
+}
+function choose(id) {
+  if (selected.has(id)) selected.delete(id);
+  else if (selected.size<limit) selected.add(id);
+  else return tell('已选满 5 款，先点一款移除');
+  persist();
+}
+function inspect(id) {
+  current=id;
+  const item=byID.get(id);
+  $('heading').textContent=item.id+' · '+item.name;
+  $('detail').innerHTML=art(item)+'<div class="miniatures">'+
+    '<div>'+original+'<small>翡翠原版</small></div>'+
+    [64,32,16].map(n=>'<div>'+art(item,n)+'<small>'+n+' px</small></div>').join('')+'</div>';
+  sync();
+  if (!$('modal').open) $('modal').showModal();
+}
+function move(step) {inspect(list[(list.indexOf(byID.get(current))+step+list.length)%list.length].id)}
+document.addEventListener('click',event=>{
+  const btn=event.target.closest('button');
+  if (btn?.dataset.id) choose(btn.dataset.id);
+  if (btn?.dataset.preview) inspect(btn.dataset.preview);
+  if (btn?.dataset.size) {
+    root.style.setProperty('--size',btn.dataset.size+'px');
+    for (const other of $('sizes').children) other.setAttribute('aria-pressed',String(other===btn));
+  }
+});
+$('theme').onclick=()=>{ $('theme').textContent=root.classList.toggle('light')?'深色背景':'浅色背景' };
+$('prev').onclick=()=>move(-1);
+$('next').onclick=()=>move(1);
+$('toggle').onclick=()=>choose(current);
+$('close').onclick=()=>$('modal').close();
+$('modal').onkeydown=event=>{
+  if (event.key==='ArrowLeft') move(-1);
+  if (event.key==='ArrowRight') move(1);
+};
+$('modal').onclick=event=>{
+  if (event.target===$('modal') && !event.target.matches(':hover')) event.target.close();
+};
+$('reset').onclick=()=>{selected.clear();persist()};
+$('copy').onclick=async()=>{
+  const ids=[...selected].join('、');
+  try {await navigator.clipboard.writeText(ids);tell('已复制 '+ids)}
+  catch {window.prompt('复制以下编号发到对话里',ids)}
+};
+sync();
+</script>
+</body>
+</html>

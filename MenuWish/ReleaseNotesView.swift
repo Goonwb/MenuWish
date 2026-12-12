@@ -1,67 +1,139 @@
 import AppKit
 
-/// Native, selectable release notes. No web view, scripts, or remote images.
+/// Native, selectable release notes card. No web view, scripts, or remote images.
 @MainActor
 final class ReleaseNotesView: NSView {
-    init(release: ReleaseDetails, isEnglish: Bool) {
-        let notes: String
-        if let body = release.notes {
-            notes = body.isEmpty
-                ? (isEnglish ? "No release notes were provided for this version." : "本次发布未填写更新说明。")
-                : body
-        } else {
-            notes = isEnglish
-                ? "The version was checked, but release notes are temporarily unavailable. Open the release page to read them."
-                : "已确认版本信息，暂时无法获取更新明细。可前往发布页面查看。"
-        }
-        let hasNotes = release.notes?.isEmpty == false
-        super.init(frame: NSRect(x: 0, y: 0, width: 450, height: hasNotes ? 300 : 110))
+    private let scrollView = NSScrollView()
+    private let textStorage = NSTextStorage()
+    private let layoutManager = NSLayoutManager()
+    private let textContainer = NSTextContainer()
+    private let textView: NSTextView
+    private var currentNotes = ""
+    private var lastLayoutWidth: CGFloat = 0
+    private var needsScrollToTop = false
 
-        let title = NSTextField(labelWithString: (isEnglish ? "Release notes · " : "发布日志 · ") + release.version)
-        title.font = .systemFont(ofSize: 13, weight: .semibold)
-        title.frame = NSRect(x: 0, y: bounds.height - 22, width: bounds.width, height: 20)
-        addSubview(title)
+    override init(frame frameRect: NSRect) {
+        layoutManager.allowsNonContiguousLayout = false
+        textStorage.addLayoutManager(layoutManager)
+        textContainer.lineFragmentPadding = 0
+        textContainer.widthTracksTextView = false
+        textContainer.heightTracksTextView = false
+        layoutManager.addTextContainer(textContainer)
+        textView = NSTextView(frame: .zero, textContainer: textContainer)
+        super.init(frame: frameRect)
+        configureViews()
+    }
 
-        let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: bounds.width, height: bounds.height - 30))
-        scroll.hasVerticalScroller = true
-        scroll.autohidesScrollers = true
-        scroll.scrollerStyle = .overlay
-        scroll.borderType = .bezelBorder
-        scroll.wantsLayer = true
-
-        // Lay out this read-only document once, before displaying it. Letting a
-        // vertically resizable text view discover its height while scrolling
-        // changes the scroll range and produces visible jumps.
-        let width = scroll.contentSize.width
-        let contentWidth = width - 24
-        let storage = NSTextStorage(attributedString: Self.formatted(notes, contentWidth: contentWidth))
-        let layout = NSLayoutManager()
-        layout.allowsNonContiguousLayout = false
-        storage.addLayoutManager(layout)
-        let container = NSTextContainer(containerSize: NSSize(width: contentWidth, height: .greatestFiniteMagnitude))
-        container.lineFragmentPadding = 0
-        container.widthTracksTextView = false
-        container.heightTracksTextView = false
-        layout.addTextContainer(container)
-        let text = NSTextView(frame: NSRect(x: 0, y: 0, width: width, height: scroll.contentSize.height), textContainer: container)
-        text.isEditable = false
-        text.isSelectable = true
-        text.isVerticallyResizable = false
-        text.isHorizontallyResizable = false
-        text.isContinuousSpellCheckingEnabled = false
-        text.textContainerInset = NSSize(width: 12, height: 10)
-        layout.ensureLayout(for: container)
-        text.setFrameSize(NSSize(width: width, height: max(scroll.contentSize.height, ceil(layout.usedRect(for: container).height) + 20)))
-        scroll.documentView = text
-        addSubview(scroll)
+    convenience init(release: ReleaseDetails, isEnglish: Bool) {
+        self.init(frame: NSRect(x: 0, y: 0, width: 430, height: 232))
+        update(release: release, isEnglish: isEnglish)
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
+    private func configureViews() {
+        translatesAutoresizingMaskIntoConstraints = false
+        wantsLayer = true
+        layer?.cornerRadius = 8
+        layer?.cornerCurve = .continuous
+        layer?.borderWidth = 1
+        layer?.masksToBounds = true
+
+        scrollView.frame = bounds
+        scrollView.translatesAutoresizingMaskIntoConstraints = false
+        scrollView.hasVerticalScroller = true
+        scrollView.hasHorizontalScroller = false
+        scrollView.autohidesScrollers = true
+        scrollView.scrollerStyle = .overlay
+        scrollView.borderType = .noBorder
+        scrollView.drawsBackground = true
+        scrollView.backgroundColor = .textBackgroundColor
+
+        textView.isEditable = false
+        textView.isSelectable = true
+        textView.isVerticallyResizable = false
+        textView.isHorizontallyResizable = false
+        textView.isContinuousSpellCheckingEnabled = false
+        textView.drawsBackground = false
+        textView.textContainerInset = NSSize(width: 14, height: 12)
+        textView.linkTextAttributes = [
+            .foregroundColor: NSColor.linkColor,
+            .underlineStyle: NSUnderlineStyle.single.rawValue,
+            .cursor: NSCursor.pointingHand
+        ]
+
+        scrollView.documentView = textView
+        addSubview(scrollView)
+
+        NSLayoutConstraint.activate([
+            scrollView.leadingAnchor.constraint(equalTo: leadingAnchor),
+            scrollView.trailingAnchor.constraint(equalTo: trailingAnchor),
+            scrollView.topAnchor.constraint(equalTo: topAnchor),
+            scrollView.bottomAnchor.constraint(equalTo: bottomAnchor)
+        ])
+
+        refreshAppearanceColors()
+    }
+
+    func update(release: ReleaseDetails, isEnglish: Bool) {
+        if let body = release.notes {
+            currentNotes = body.isEmpty
+                ? (isEnglish ? "No release notes were provided for this version." : "本次发布未填写更新说明。")
+                : body
+        } else {
+            currentNotes = isEnglish
+                ? "The version was checked, but release notes are temporarily unavailable. Open the release page to read them."
+                : "已确认版本信息，暂时无法获取更新明细。可前往发布页面查看。"
+        }
+        lastLayoutWidth = 0
+        needsScrollToTop = true
+        rebuildTextLayout(force: true)
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        refreshAppearanceColors()
+        textView.needsDisplay = true
+    }
+
+    override func layout() {
+        super.layout()
+        rebuildTextLayout(force: false)
+    }
+
+    private func refreshAppearanceColors() {
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            layer?.borderColor = NSColor.separatorColor.cgColor
+            scrollView.backgroundColor = .textBackgroundColor
+        }
+    }
+
+    private func rebuildTextLayout(force: Bool) {
+        let viewportWidth = scrollView.contentSize.width
+        guard viewportWidth > 40 else { return }
+        guard force || abs(viewportWidth - lastLayoutWidth) > 0.5 else { return }
+        lastLayoutWidth = viewportWidth
+
+        let contentWidth = max(40, viewportWidth - textView.textContainerInset.width * 2)
+        textContainer.containerSize = NSSize(width: contentWidth, height: .greatestFiniteMagnitude)
+        textStorage.setAttributedString(Self.formatted(currentNotes, contentWidth: contentWidth))
+        layoutManager.ensureLayout(for: textContainer)
+
+        let usedHeight = ceil(layoutManager.usedRect(for: textContainer).height)
+        let targetHeight = max(scrollView.contentSize.height, usedHeight + textView.textContainerInset.height * 2)
+        textView.setFrameSize(NSSize(width: viewportWidth, height: targetHeight))
+        if force || needsScrollToTop {
+            scrollView.contentView.scroll(to: .zero)
+            needsScrollToTop = false
+        }
+        scrollView.reflectScrolledClipView(scrollView.contentView)
+    }
+
     private static func formatted(_ markdown: String, contentWidth: CGFloat) -> NSAttributedString {
         let output = NSMutableAttributedString()
         // Bound display work; the complete original always remains on the release page.
-        let body = String(markdown.prefix(40_000)).replacingOccurrences(of: "\r\n", with: "\n")
+        let body = String(markdown.prefix(40_000))
+            .replacingOccurrences(of: "\r\n", with: "\n")
             .replacingOccurrences(of: "\r", with: "\n")
         var paragraphBreak = false
         for line in body.components(separatedBy: "\n") {
@@ -81,7 +153,8 @@ final class ReleaseNotesView: NSView {
                 paragraph.paragraphSpacingBefore = output.length == 0 ? 0 : 10
                 paragraph.paragraphSpacing = 8
                 let attributes: [NSAttributedString.Key: Any] = [
-                    .font: NSFont.systemFont(ofSize: 1), .paragraphStyle: paragraph
+                    .font: NSFont.systemFont(ofSize: 1),
+                    .paragraphStyle: paragraph
                 ]
                 separator.addAttributes(attributes, range: NSRange(location: 0, length: separator.length))
                 output.append(separator)
@@ -102,25 +175,33 @@ final class ReleaseNotesView: NSView {
             // Blank source lines delimit paragraphs; they are not empty rows.
             paragraph.paragraphSpacingBefore = output.length == 0 ? 0 : (heading ? 10 : (paragraphBreak ? 4 : 0))
             paragraph.paragraphSpacing = heading ? 5 : 3
-            paragraph.lineSpacing = 2
+            paragraph.lineSpacing = 2.5
             if listItem {
                 paragraph.headIndent = 14
                 paragraph.tabStops = [NSTextTab(textAlignment: .left, location: 14)]
             }
             paragraphBreak = false
-            let font = NSFont.systemFont(ofSize: heading ? 15 : 13, weight: heading ? .semibold : .regular)
+            let font = NSFont.systemFont(ofSize: heading ? 14 : 12.5, weight: heading ? .semibold : .regular)
             let attributes: [NSAttributedString.Key: Any] = [
-                .font: font, .foregroundColor: NSColor.labelColor, .paragraphStyle: paragraph
+                .font: font,
+                .foregroundColor: NSColor.labelColor,
+                .paragraphStyle: paragraph
             ]
-            if let parsed = try? AttributedString(markdown: content,
-                options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)) {
+            if let parsed = try? AttributedString(
+                markdown: content,
+                options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)
+            ) {
                 let rendered = NSMutableAttributedString(string: String(parsed.characters), attributes: attributes)
                 for run in parsed.runs {
                     let start = String(parsed[..<run.range.lowerBound].characters).utf16.count
                     let length = String(parsed[run.range].characters).utf16.count
                     let range = NSRange(location: start, length: length)
                     if run.inlinePresentationIntent?.contains(.stronglyEmphasized) == true {
-                        rendered.addAttribute(.font, value: NSFont.systemFont(ofSize: font.pointSize, weight: .semibold), range: range)
+                        rendered.addAttribute(
+                            .font,
+                            value: NSFont.systemFont(ofSize: font.pointSize, weight: .semibold),
+                            range: range
+                        )
                     }
                     if let link = run.link, ["https", "http"].contains(link.scheme?.lowercased() ?? "") {
                         rendered.addAttribute(.link, value: link, range: range)
@@ -132,7 +213,9 @@ final class ReleaseNotesView: NSView {
             }
             output.append(NSAttributedString(string: "\n", attributes: attributes))
         }
-        if output.length > 0 { output.deleteCharacters(in: NSRange(location: output.length - 1, length: 1)) }
+        if output.length > 0 {
+            output.deleteCharacters(in: NSRange(location: output.length - 1, length: 1))
+        }
         if markdown.count > body.count {
             output.append(NSAttributedString(string: "\n…", attributes: [.foregroundColor: NSColor.secondaryLabelColor]))
         }

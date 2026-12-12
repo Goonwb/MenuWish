@@ -270,7 +270,19 @@ final class FinderSync: FIFinderSync {
 
         let pasteboard = NSPasteboard.general
         pasteboard.clearContents()
-        pasteboard.setString(value, forType: .string)
+        if pasteboard.setString(value, forType: .string) { recordCopyPathUsage() }
+    }
+
+    private func recordCopyPathUsage() {
+        let dir = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/Application Support/MenuWish", isDirectory: true)
+        let fileURL = dir.appendingPathComponent("extension-usage.json")
+        var updated = (try? Data(contentsOf: fileURL))
+            .flatMap { try? JSONDecoder().decode(FinderUsage.self, from: $0) } ?? FinderUsage()
+        updated.recordCopy()
+        guard let data = try? JSONEncoder().encode(updated) else { return }
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        try? data.write(to: fileURL, options: .atomic)
     }
 
     private func monitoredDirectories() -> Set<URL> {

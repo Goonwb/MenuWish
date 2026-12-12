@@ -6,6 +6,43 @@ struct FeatureChecks {
         if try !value() { throw NSError(domain: "FeatureChecks", code: 1, userInfo: [NSLocalizedDescriptionKey: message]) }
     }
 
+    static func checkActivity(in root: URL) throws {
+        let calendar = Calendar(identifier: .gregorian)
+        let leapDay = calendar.date(from: DateComponents(year: 2024, month: 2, day: 29, hour: 12))!
+        func day(_ delta: Int) -> Date { calendar.date(byAdding: .day, value: delta, to: leapDay)! }
+        let host = root.appendingPathComponent("activity")
+        let file = root.appendingPathComponent("finder.json")
+        let usage = UsageMilestoneStore(appSupportDirectory: host, extensionUsageFileURL: file, backupDefaults: nil)
+        var finder = try JSONDecoder().decode(FinderUsage.self, from: Data(#"{"copyPathCount":20}"#.utf8))
+        try JSONEncoder().encode(finder).write(to: file)
+        try require(usage.syncExtensionUsage(at: day(-1)) == 20 && usage.currentSnapshot.daily.isEmpty,
+                    "Undated usage must not populate the heatmap")
+        finder.recordCopy(at: day(-1))
+        finder.recordCopy(at: leapDay)
+        finder.recordCopy(at: leapDay)
+        try JSONEncoder().encode(finder).write(to: file)
+        usage.recordMainAppAction(.fileCreated, at: leapDay)
+        usage.recordMainAppAction(.terminalOpened, at: day(1))
+        finder.recordCopy(at: day(1))
+        try JSONEncoder().encode(finder).write(to: file)
+        try require(usage.syncExtensionUsage(at: day(1)) == 26 && usage.syncExtensionUsage(at: day(1)) == 26 &&
+                    usage.currentSnapshot.daily == [20240228: 1, 20240229: 3, 20240301: 2],
+                    "Delayed and repeated extension sync must preserve each actual day once")
+        try require(usage.selectIconVariant(.retro), "The 20-use reward should be available")
+        usage.syncExtensionUsage(at: day(364))
+        try require(usage.currentSnapshot.daily == [20240229: 3, 20240301: 2], "Day 365 should remain visible")
+        let relaunched = UsageMilestoneStore(appSupportDirectory: host, extensionUsageFileURL: file, backupDefaults: nil)
+        relaunched.syncExtensionUsage(at: day(365))
+        try require(relaunched.currentSnapshot.daily == [20240301: 2] && relaunched.totalActionCount == 26 &&
+                    relaunched.selectedIconVariant == .retro, "Heatmap pruning changed lifetime progress")
+        var full = FinderUsage()
+        for offset in 0...400 { full.recordCopy(at: day(offset)) }
+        let bytes = try JSONEncoder().encode(full).count
+        try require(full.daily?.count == 365 && full.copyPathCount == 401 && bytes < 6000,
+                    "Daily history must remain bounded independently of the lifetime counter")
+        print("PASS: 365-day heatmap, leap day, cross-day sync, lifetime unlocks and bounded storage (\(bytes) bytes)")
+    }
+
     static func main() throws {
         let fm = FileManager.default
         let root = URL(fileURLWithPath: CommandLine.arguments[1])
@@ -13,6 +50,7 @@ struct FeatureChecks {
         let temporary = fm.temporaryDirectory.appendingPathComponent("MenuWish-check-\(UUID())")
         try fm.createDirectory(at: temporary, withIntermediateDirectories: true)
         defer { try? fm.removeItem(at: temporary) }
+        try checkActivity(in: temporary)
         let folder = temporary.appendingPathComponent("中文 folder & \"quoted\"")
         try fm.createDirectory(at: folder, withIntermediateDirectories: true)
         for kind in NewFileKind.allCases {
@@ -183,6 +221,129 @@ struct FeatureChecks {
                 fatalError("Invalid redirect treated as a release")
             } catch UpdateCheckError.invalidRelease {}
         }
-        print("PASS: file creation, collisions and concurrent writes; category/action ordering, persistence and migration; release notes and update success/error cases")
+
+        // Usage milestones: cross-version continuity, extension reset safety, backup recovery, and one-time update banner.
+        let milestoneSupport = temporary.appendingPathComponent("milestone-support", isDirectory: true)
+        let extUsageFile = temporary.appendingPathComponent("ext/extension-usage.json")
+        let suiteName = "com.codex.MenuWish.test.\(UUID().uuidString)"
+        let testDefaults = UserDefaults(suiteName: suiteName)!
+        defer { testDefaults.removePersistentDomain(forName: suiteName) }
+
+        let storeV1 = UsageMilestoneStore(
+            appSupportDirectory: milestoneSupport,
+            extensionUsageFileURL: extUsageFile,
+            backupDefaults: testDefaults
+        )
+        try require(!storeV1.handleAppLaunch(currentVersion: "1.0"), "Fresh install should not show post-update banner")
+        try require(storeV1.totalActionCount == 0, "Initial milestone count should be zero")
+        try require(storeV1.selectedIconVariant == .classic, "Default icon should be classic")
+        try require(!storeV1.selectIconVariant(.neon), "Locked icon must not be selectable before threshold")
+        try require(AppIconVariant.allCases.map(\.rawValue) == ["classic", "A3", "A4", "C1", "F1", "F4", "F2", "C5"],
+                    "Unexpected app icon lineup")
+        try require(AppIconVariant.allCases.map(\.unlockThreshold) == [0, 5, 20, 50, 100, 200, 500, 1000],
+                    "Unexpected usage tiers or icon order")
+        let previousIcons: [String: AppIconVariant] = [
+            "ocean": .neon, "sunset": .retro, "violet": .starlight, "obsidian": .dew, "gold": .reflection,
+            "A2": .neon, "A5": .neon, "E5": .neon, "C4": .starlight, "E4": .dew
+        ]
+        for (oldID, replacement) in previousIcons {
+            let saved = Data(#"{"mainAppActionCount":\#(replacement.unlockThreshold),"selectedIconID":"\#(oldID)"}"#.utf8)
+            let snapshot = try JSONDecoder().decode(UsageMilestoneStore.Snapshot.self, from: saved)
+            try require(snapshot.selectedIconID == replacement.rawValue && snapshot.totalActionCount == replacement.unlockThreshold,
+                        "Icon migration lost selection or uses for \(oldID)")
+        }
+        try require(AppIconVariant.restored(from: "unavailable") == .classic, "Unknown icon should restore the original")
+        let oldSupport = temporary.appendingPathComponent("legacy-icon")
+        try fm.createDirectory(at: oldSupport, withIntermediateDirectories: true)
+        let oldStats = oldSupport.appendingPathComponent("usage-stats.json")
+        try Data(#"{"schemaVersion":1,"mainAppActionCount":5,"absorbedExtensionCopyCount":14,"selectedIconID":"ocean","lastLaunchedVersion":"1.0"}"#.utf8).write(to: oldStats)
+        let upgraded = UsageMilestoneStore(appSupportDirectory: oldSupport, extensionUsageFileURL: extUsageFile, backupDefaults: nil)
+        try require(!upgraded.handleAppLaunch(currentVersion: "1.0"), "A local rebuild must not trigger the upgrade banner")
+        let migratedStats = try JSONDecoder().decode(UsageMilestoneStore.Snapshot.self, from: Data(contentsOf: oldStats))
+        try require(migratedStats.schemaVersion == UsageMilestoneStore.Snapshot.currentVersion && migratedStats.totalActionCount == 19 &&
+                    upgraded.selectedIconVariant == .neon && upgraded.nextIconToUnlock == .retro,
+                    "Same-version migration must keep the selected tier and remaining usage")
+        let saved = try Data(contentsOf: oldStats)
+        for icon in AppIconVariant.allCases where icon.unlockThreshold > upgraded.totalActionCount {
+            try require(!upgraded.canSelectIcon(icon) && !upgraded.selectIconVariant(icon),
+                        "Locked icon \(icon.rawValue) must reject selection")
+        }
+        try require(try Data(contentsOf: oldStats) == saved && upgraded.selectedIconVariant == .neon,
+                    "Rejected choices must not overwrite the saved icon")
+        upgraded.recordMainAppAction(.fileCreated)
+        try require(upgraded.totalActionCount == 20 && upgraded.selectIconVariant(.retro) &&
+                    upgraded.unlockedIconCount == 3 && upgraded.nextIconToUnlock == .starlight,
+                    "The twentieth use should unlock Retro Cream and keep Star Chaser locked")
+        for (id, uses) in [("F1", 50), ("F4", 150), ("C5", 500), ("C5", 999)] {
+            let saved = Data(#"{"mainAppActionCount":\#(uses),"selectedIconID":"\#(id)"}"#.utf8)
+            try saved.write(to: oldStats)
+            let check = UsageMilestoneStore(appSupportDirectory: oldSupport, extensionUsageFileURL: extUsageFile, backupDefaults: nil)
+            let expected = AppIconVariant.restored(from: id)
+            try require(check.totalActionCount == uses && check.selectedIconVariant == .classic &&
+                        check.nextIconToUnlock == expected && !check.canSelectIcon(expected),
+                        "A saved selection must not bypass the current threshold for \(id)")
+        }
+        for icon in AppIconVariant.allCases {
+            try require(AppIconVariant.restored(from: icon.rawValue) == icon, "New selection should round trip")
+            try require(icon.isUnlocked(for: icon.unlockThreshold), "Icon missing at its usage threshold")
+            try require(!icon.isUnlocked(for: icon.unlockThreshold - 1), "Premature icon unlock")
+        }
+
+        _ = storeV1.recordMainAppAction(.fileCreated)
+        _ = storeV1.recordMainAppAction(.terminalOpened)
+        try fm.createDirectory(at: extUsageFile.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data(#"{"copyPathCount":3}"#.utf8).write(to: extUsageFile)
+        try require(storeV1.syncExtensionUsage() == 5, "Extension copy-path actions should merge cleanly")
+        try require(storeV1.unlockedIconCount == 2 && storeV1.nextIconToUnlock == .retro, "Expected one new icon at 5 uses")
+        try require(storeV1.selectIconVariant(.neon), "Neon Click should unlock at 5 uses")
+        try require(storeV1.selectedIconVariant == .neon, "Selected unlocked icon should persist")
+        try require(!storeV1.selectIconVariant(.retro), "Retro Cream should remain locked below 20 uses")
+
+        // Auto-update check throttle & per-version notification deduplication
+        let baseDate = Date(timeIntervalSince1970: 1_700_000_000)
+        try require(storeV1.shouldPerformAutoUpdateCheck(now: baseDate), "First auto-update check should run")
+        storeV1.recordAutoUpdateCheck(at: baseDate)
+        try require(!storeV1.shouldPerformAutoUpdateCheck(now: baseDate.addingTimeInterval(3600)), "Check should throttle within 12 hours")
+        try require(storeV1.shouldPerformAutoUpdateCheck(now: baseDate.addingTimeInterval(12 * 3600 + 1)), "Check should resume after 12 hours")
+        try require(storeV1.shouldNotifyUpdate(version: "v1.1"), "First notification for 1.1 should be allowed")
+        storeV1.recordNotifiedUpdate(version: "v1.1")
+        try require(!storeV1.shouldNotifyUpdate(version: "1.1"), "Same version should not notify twice")
+        try require(storeV1.shouldNotifyUpdate(version: "1.2"), "Newer version should notify again")
+
+        // Simulate upgrading to 1.1 (new store instance, existing files intact)
+        let storeV11 = UsageMilestoneStore(
+            appSupportDirectory: milestoneSupport,
+            extensionUsageFileURL: extUsageFile,
+            backupDefaults: testDefaults
+        )
+        try require(storeV11.handleAppLaunch(currentVersion: "1.1"), "Upgrading 1.0 -> 1.1 should show one-time banner")
+        try require(storeV11.totalActionCount == 5, "Usage count must persist continuously across version upgrades")
+        try require(storeV11.selectedIconVariant == .neon, "Selected icon must persist continuously across version upgrades")
+        storeV11.dismissPostUpdateBanner(for: "1.1")
+        try require(!storeV11.shouldShowPostUpdateBanner(for: "1.1"), "Dismissed banner must stay hidden")
+
+        // Simulate extension container reset (copyPathCount drops from 3 back to 2) + stats file missing (backup recovery)
+        try Data(#"{"copyPathCount":2}"#.utf8).write(to: extUsageFile)
+        try fm.removeItem(at: milestoneSupport.appendingPathComponent("usage-stats.json"))
+        let storeRecovered = UsageMilestoneStore(
+            appSupportDirectory: milestoneSupport,
+            extensionUsageFileURL: extUsageFile,
+            backupDefaults: testDefaults
+        )
+        try require(!storeRecovered.handleAppLaunch(currentVersion: "1.1"), "Relaunching 1.1 after dismiss must not re-show banner")
+        try require(storeRecovered.totalActionCount == 7, "Recovered count must stay monotonic after extension container reset")
+
+        // Simulate auto-updater flag triggering banner for a same-version or next-version handoff
+        try Data().write(to: milestoneSupport.appendingPathComponent("just-updated.flag"))
+        let storeV12 = UsageMilestoneStore(
+            appSupportDirectory: milestoneSupport,
+            extensionUsageFileURL: extUsageFile,
+            backupDefaults: testDefaults
+        )
+        try require(storeV12.handleAppLaunch(currentVersion: "1.2"), "Auto-updater flag + newer version should trigger banner")
+        try require(!fm.fileExists(atPath: milestoneSupport.appendingPathComponent("just-updated.flag").path), "Auto-updater flag should be consumed")
+        try require(storeV12.totalActionCount == 7, "Usage count must continue into 1.2")
+
+        print("PASS: file creation, collisions and concurrent writes; category/action ordering, persistence and migration; release notes, update cases, and cross-version usage milestones")
     }
 }

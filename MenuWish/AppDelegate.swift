@@ -1,5 +1,7 @@
 import AppKit
 import Carbon
+import QuartzCore
+import UserNotifications
 
 private enum MenuWishPreferences {
     static let suiteName = "com.codex.RightMenuMini.shared"
@@ -7,6 +9,7 @@ private enum MenuWishPreferences {
     static let isTerminalEnabled = "isTerminalEnabled"
     static let isCopyPathEnabled = "isCopyPathEnabled"
     static let isGroupedMenuEnabled = "isGroupedMenuEnabled"
+    static let isAutoUpdateCheckEnabled = "isAutoUpdateCheckEnabled"
     static let languageMode = "languageMode"
     static let appearanceMode = "appearanceMode"
     static let collapsedActionCategories = "collapsedActionCategories"
@@ -23,7 +26,8 @@ private enum MenuWishPreferences {
         isMenuEnabled: true,
         isTerminalEnabled: true,
         isCopyPathEnabled: true,
-        isGroupedMenuEnabled: false
+        isGroupedMenuEnabled: false,
+        isAutoUpdateCheckEnabled: true
     ]) { _, value in value }
     static let stringDefaultValues: [String: String] = [
         languageMode: systemValue,
@@ -133,28 +137,23 @@ private enum AppText {
 
 
 @MainActor
-final class AppDelegate: NSObject, NSApplicationDelegate {
-    private enum SidebarTab {
-        case general
-        case actions
+final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDelegate {
+    private enum SidebarTab: String, CaseIterable {
+        case general, actions, milestones
 
-        var identifier: String {
+        var title: String {
             switch self {
-            case .general:
-                return "general"
-            case .actions:
-                return "actions"
+            case .general: AppText.localized("通用", "General")
+            case .actions: AppText.localized("菜单功能", "Menu Actions")
+            case .milestones: AppText.localized("里程碑", "Milestones")
             }
         }
 
-        static func from(identifier: String) -> SidebarTab? {
-            switch identifier {
-            case "general":
-                return .general
-            case "actions":
-                return .actions
-            default:
-                return nil
+        var symbol: String {
+            switch self {
+            case .general: "gearshape"
+            case .actions: "list.bullet.rectangle"
+            case .milestones: "flag"
             }
         }
     }
@@ -162,12 +161,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let extensionBundleIdentifier = "com.codex.RightMenuMini.FinderExtension"
     private let sidebarWidth: CGFloat = 220
     private let contentWidth: CGFloat = 540
-    private let repositoryURL = URL(string: "https://github.com/Goonwb/MenuWish")!
-    private let latestReleaseAPIURL = URL(string: "https://api.github.com/repos/Goonwb/MenuWish/releases/latest")!
+    private let repositoryURL = UpdateChecker.repositoryURL
     private var window: NSWindow?
     private var statusItem: NSStatusItem?
     private var statusMenuAuthorizationItem: NSMenuItem?
     private let preferences = MenuWishPreferences.store()
+    private let usageMilestones = UsageMilestoneStore()
     private var currentTab: SidebarTab = .general
     private var reorderSheet: NSWindow?
     private var draftLayout = MenuLayout()
@@ -189,18 +188,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
     private var contentContainer: NSView?
-    private var sidebarButtons: [SidebarTab: NSButton] = [:]
+    private var sidebarButtons: [SidebarTab: SelectionButton] = [:]
+    private var iconVariantCells: [SelectionButton] = []
     private var preferenceSwitches: [String: NSSwitch] = [:]
-    private var preferenceCheckboxes: [String: NSButton] = [:]
     private var preferenceRows: [String: NSView] = [:]
     private var statusDetailLabels: [String: NSTextField] = [:]
-    private var sectionTitleLabels: [String: NSTextField] = [:]
-    private var rowTitleLabels: [String: NSTextField] = [:]
-    private var rowDetailLabels: [String: NSTextField] = [:]
+    private weak var starDetailLabel: NSTextField?
     private var popupControls: [String: NSPopUpButton] = [:]
-    private var localizedButtons: [String: NSButton] = [:]
-    private var preferenceIconViews: [String: NSImageView] = [:]
-    private var preferenceIconTiles: [String: NSView] = [:]
+    private weak var menuPowerIcon: NSImageView?
+    private weak var menuPowerTile: NSView?
     private var cardViews: [NSView] = []
     private var dividerLines: [NSView] = []
     private var iconTileViews: [NSView] = []
@@ -213,17 +209,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var authorizationButton: NSButton?
     private var updateStatusLabel: NSTextField?
     private var updateCheckButton: NSButton?
+    private var autoUpdateSwitch: NSSwitch?
+    private var autoUpdateCheckTimer: Timer?
+    private var backgroundUpdateCheckTask: Task<Void, Never>?
     private var isCheckingForUpdates = false
-    private var releaseAlert: NSAlert?
-    private var updateDownloadWindow: UpdateDownloadWindow?
+    private var updateWindowController: UpdateWindowController?
     private var appliedDisplayLocation = AppDisplayLocation.menuBar
     private var versionBadge: NSView?
     private var versionBadgeLabel: NSTextField?
     private var layoutSegmentControl: NSSegmentedControl?
     private var reorderActionsButton: NSButton?
-    private var sidebarBrandLabel: NSTextField?
+    private var sidebarIconButton: NSButton?
+    private var sidebarMetaButton: NSButton?
+    private var isSidebarEasterEggActive = false
+    private var sidebarIconTapCount = 0
+    private var sidebarIconTapResetWorkItem: DispatchWorkItem?
+    private var sidebarEasterEggHideWorkItem: DispatchWorkItem?
+    private var postUpdateBanner: NSView?
     private var previewStageView: NSView?
-    private var previewMenuContainer: NSView?
+    private var previewMenuContainer: PreviewStageCanvasView?
     private var previewModeLabel: NSTextField?
     private var previewModePill: NSView?
 
@@ -239,16 +243,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         preferences.register(defaults: MenuWishPreferences.registeredDefaults)
         MenuWishPreferences.mirrorValues(from: preferences)
-        registerFinderExtension()
+        usageMilestones.handleAppLaunch(currentVersion: currentVersionString)
         applyAppearancePreference()
-        if let bundledIcon = bundledApplicationIconImage() {
-            NSApp.applicationIconImage = bundledIcon
+        appIcons.apply(usageMilestones.selectedIconVariant)
+        NotificationCenter.default.addObserver(self, selector: #selector(dayChanged), name: .NSCalendarDayChanged, object: nil)
+        registerFinderExtension()
+        if canUseUserNotifications {
+            UNUserNotificationCenter.current().delegate = self
         }
 
         // Finder action URLs are non-default launches. Keep them in LSUIElement mode
         // until the user explicitly opens settings.
         if notification.userInfo?[NSApplication.launchIsDefaultUserInfoKey] as? Bool == true {
             showWindow()
+            configureAutoUpdateScheduler()
         }
     }
 
@@ -263,6 +271,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidBecomeActive(_ notification: Notification) {
         applyAuthorizationStatus(finderExtensionEnabled)
+        refreshUsageMilestonesUI()
     }
 
     private func showWindow() {
@@ -274,6 +283,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         window?.center()
         refreshPreferenceControls()
         refreshAuthorizationStatus()
+        refreshUsageMilestonesUI()
         window?.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
     }
@@ -301,33 +311,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         window.contentView = visualView
 
-        preferenceSwitches.removeAll()
-        preferenceRows.removeAll()
-        statusDetailLabels.removeAll()
-        sectionTitleLabels.removeAll()
-        rowTitleLabels.removeAll()
-        rowDetailLabels.removeAll()
-        popupControls.removeAll()
-        localizedButtons.removeAll()
-        preferenceIconViews.removeAll()
-        preferenceIconTiles.removeAll()
-        cardViews.removeAll()
-        dividerLines.removeAll()
-        iconTileViews.removeAll()
-        iconTileColors.removeAll()
         sidebarButtons.removeAll()
-        updateStatusLabel = nil
-        updateCheckButton = nil
-        versionBadge = nil
-        versionBadgeLabel = nil
-
         let sidebar = sidebarView()
         let separator = NSView()
         separator.translatesAutoresizingMaskIntoConstraints = false
         separator.wantsLayer = true
         separator.layer?.backgroundColor = separatorLayerColor.cgColor
 
-        let content = NSView()
+        let content = PreferencesContentView()
         content.translatesAutoresizingMaskIntoConstraints = false
         visualView.addSubview(sidebar)
         visualView.addSubview(separator)
@@ -352,6 +343,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         self.window = window
         self.contentContainer = content
+        content.onAppearanceChange = { [weak self, weak separator] in
+            guard let self else { return }
+            separator?.layer?.backgroundColor = self.separatorLayerColor.cgColor
+            self.refreshVisibleAppearance()
+        }
         selectSidebarTab(.general)
         refreshAuthorizationStatus()
     }
@@ -368,24 +364,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         statusItem.button?.image?.isTemplate = true
 
         let menu = NSMenu()
-        menu.addItem(NSMenuItem(
-            title: AppText.localized("打开 MenuWish", "Open MenuWish"),
-            action: #selector(showMainWindow),
-            keyEquivalent: ""
-        ))
-        let authorizationItem = NSMenuItem(
-            title: AppText.localized("初次授权", "First-Time Permission"),
-            action: #selector(openExtensionSettings),
-            keyEquivalent: ""
-        )
-        menu.addItem(authorizationItem)
-        menu.addItem(NSMenuItem.separator())
-        menu.addItem(NSMenuItem(
-            title: AppText.localized("退出 MenuWish", "Quit MenuWish"),
-            action: #selector(quitApp),
-            keyEquivalent: "q"
-        ))
-        menu.items.forEach { $0.target = self }
+        menu.addItem(withTitle: AppText.localized("打开 MenuWish", "Open MenuWish"),
+                     action: #selector(showMainWindow), keyEquivalent: "")
+        menu.addItem(.separator())
+        let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String
+        let version = currentVersionString + (build.map { " (\($0))" } ?? "")
+        menu.addItem(withTitle: AppText.localized("版本 ", "Version ") + version,
+                     action: nil, keyEquivalent: "").isEnabled = false
+        menu.addItem(withTitle: AppText.localized("检查更新…", "Check for Updates…"),
+                     action: #selector(checkForUpdates), keyEquivalent: "")
+        let authorizationItem = menu.addItem(withTitle: AppText.localized("初次授权", "First-Time Permission"),
+                                             action: #selector(openExtensionSettings), keyEquivalent: "")
+        menu.addItem(.separator())
+        menu.addItem(withTitle: AppText.localized("退出 MenuWish", "Quit MenuWish"),
+                     action: #selector(quitApp), keyEquivalent: "q")
+        for item in menu.items where item.action != nil { item.target = self }
         statusItem.menu = menu
 
         self.statusMenuAuthorizationItem = authorizationItem
@@ -438,6 +431,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             appMenu.addItem(item)
             return item
         }
+        _ = add(AppText.localized("检查更新…", "Check for Updates…"), action: #selector(checkForUpdates), key: "", target: self)
+        appMenu.addItem(.separator())
         _ = add(AppText.localized("MenuWish 设置…", "MenuWish Settings…"), action: #selector(showMainWindow), key: ",", target: self)
         appMenu.addItem(.separator())
         _ = add(AppText.localized("隐藏 MenuWish", "Hide MenuWish"), action: #selector(NSApplication.hide(_:)), key: "h", target: NSApp)
@@ -473,8 +468,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @objc private func sidebarTabSelected(_ sender: NSButton) {
         guard
             let identifier = sender.identifier?.rawValue,
-            let tab = SidebarTab.from(identifier: identifier)
+            let tab = SidebarTab(rawValue: identifier)
         else {
+            return
+        }
+        guard tab != currentTab || contentContainer?.subviews.isEmpty == true else {
             return
         }
 
@@ -482,6 +480,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func selectSidebarTab(_ tab: SidebarTab) {
+        let enteringMilestones = tab == .milestones && currentTab != tab
         currentTab = tab
 
         refreshSidebarSelectionAppearance()
@@ -492,16 +491,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         contentContainer.subviews.forEach { $0.removeFromSuperview() }
         preferenceSwitches.removeAll()
-        preferenceCheckboxes.removeAll()
         preferenceRows.removeAll()
         statusDetailLabels.removeAll()
-        sectionTitleLabels.removeAll()
-        rowTitleLabels.removeAll()
-        rowDetailLabels.removeAll()
         popupControls.removeAll()
-        localizedButtons.removeAll()
-        preferenceIconViews.removeAll()
-        preferenceIconTiles.removeAll()
+        iconVariantCells.removeAll()
         cardViews.removeAll()
         dividerLines.removeAll()
         iconTileViews.removeAll()
@@ -513,10 +506,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         authorizationButton = nil
         updateStatusLabel = nil
         updateCheckButton = nil
+        autoUpdateSwitch = nil
         versionBadge = nil
         versionBadgeLabel = nil
         layoutSegmentControl = nil
         reorderActionsButton = nil
+        postUpdateBanner = nil
         previewStageView = nil
         previewMenuContainer = nil
         previewModeLabel = nil
@@ -528,6 +523,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             content = generalContentView()
         case .actions:
             content = actionsContentView()
+        case .milestones:
+            content = milestonesContentView()
         }
 
         content.translatesAutoresizingMaskIntoConstraints = false
@@ -561,27 +558,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         contentContainer.layoutSubtreeIfNeeded()
         scrollView.contentView.scroll(to: .zero)
         scrollView.reflectScrolledClipView(scrollView.contentView)
+        if enteringMilestones { usageHeatmap?.animateEntrance() }
     }
 
     private func refreshSidebarSelectionAppearance() {
         for (buttonTab, button) in sidebarButtons {
             let isSelected = buttonTab == currentTab
-            button.layer?.backgroundColor = isSelected
-                ? sidebarSelectionColor.cgColor
-                : NSColor.clear.cgColor
+            button.isSelected = isSelected
+            button.setAccessibilityLabel(buttonTab.title)
+            button.selectedBackgroundColor = sidebarSelectionColor
+            button.hoverBackgroundColor = usesDarkAppearance
+                ? NSColor.white.withAlphaComponent(0.08)
+                : NSColor.black.withAlphaComponent(0.05)
+            button.updateAppearance()
 
             for subview in button.subviews {
                 if let imageView = subview as? NSImageView {
                     let foreground: NSColor = isSelected ? sidebarSelectedForegroundColor : .secondaryLabelColor
-                    if buttonTab == .actions {
-                        imageView.effectiveAppearance.performAsCurrentDrawingAppearance {
-                            imageView.image = MenuWishAssets.image(named: "sparkles",
-                                size: NSSize(width: 20, height: 20), tint: foreground)
-                        }
-                    }
                     imageView.contentTintColor = foreground
-                    imageView.setAccessibilityLabel(sidebarTitle(for: buttonTab))
+                    imageView.setAccessibilityLabel(buttonTab.title)
                 } else if let label = subview as? NSTextField {
+                    label.stringValue = buttonTab.title
                     label.textColor = isSelected ? sidebarSelectedForegroundColor : .secondaryLabelColor
                     label.font = .systemFont(ofSize: 13, weight: isSelected ? .semibold : .medium)
                 }
@@ -589,15 +586,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    private func bundledApplicationIconImage() -> NSImage? {
-        guard
-            let iconURL = Bundle.main.url(forResource: "AppIcon2026Corners", withExtension: "icns"),
-            let image = NSImage(contentsOf: iconURL),
-            image.isValid
-        else {
-            return nil
-        }
-        return image
+    private let appIcons = AppIconController()
+    private weak var usageHeatmap: UsageHeatmapView?
+    private var displayedUsage: (count: Int, day: Date)?
+
+    private func activeApplicationIconImage() -> NSImage {
+        appIcons.image(for: usageMilestones.selectedIconVariant)
     }
 
     private func sidebarView() -> NSView {
@@ -607,38 +601,47 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         sidebar.state = .active
         sidebar.translatesAutoresizingMaskIntoConstraints = false
 
-        let icon = NSImageView()
-        icon.image = bundledApplicationIconImage() ?? NSApp.applicationIconImage
+        let icon = NSButton(image: activeApplicationIconImage(), target: self, action: #selector(sidebarIconClicked))
+        icon.isBordered = false
+        icon.imagePosition = .imageOnly
         icon.imageScaling = .scaleProportionallyUpOrDown
+        (icon.cell as? NSButtonCell)?.highlightsBy = []
         icon.translatesAutoresizingMaskIntoConstraints = false
         icon.wantsLayer = true
+        icon.setAccessibilityLabel("MenuWish")
+        self.sidebarIconButton = icon
         let titleLabel = NSTextField(labelWithString: "MenuWish")
         titleLabel.font = .systemFont(ofSize: 17, weight: .bold)
         titleLabel.textColor = .labelColor
         titleLabel.alignment = .center
         titleLabel.translatesAutoresizingMaskIntoConstraints = false
-        self.sidebarBrandLabel = titleLabel
 
-        let versionLabel = NSTextField(labelWithString: "v\(currentVersionString)")
-        versionLabel.font = .systemFont(ofSize: 11.5)
-        versionLabel.textColor = .secondaryLabelColor
-        versionLabel.alignment = .center
-        versionLabel.translatesAutoresizingMaskIntoConstraints = false
+        let metaButton = NSButton(
+            title: "v\(currentVersionString)",
+            target: self,
+            action: #selector(sidebarMetaClicked)
+        )
+        metaButton.isBordered = false
+        metaButton.font = .monospacedDigitSystemFont(ofSize: 11.5, weight: .regular)
+        metaButton.alignment = .center
+        (metaButton.cell as? NSButtonCell)?.highlightsBy = []
+        metaButton.translatesAutoresizingMaskIntoConstraints = false
+        self.sidebarMetaButton = metaButton
 
-        let brandStack = NSStackView(views: [titleLabel, versionLabel])
+        let brandStack = NSStackView(views: [titleLabel, metaButton])
         brandStack.orientation = .vertical
         brandStack.alignment = .centerX
         brandStack.spacing = 4
         brandStack.translatesAutoresizingMaskIntoConstraints = false
 
-        let generalButton = sidebarNavigationButton(symbol: "gearshape", title: sidebarTitle(for: .general), tab: .general)
-        let actionsButton = sidebarNavigationButton(symbol: "sparkles", title: sidebarTitle(for: .actions), tab: .actions)
-
-        let navStack = NSStackView(views: [generalButton, actionsButton])
+        let navStack = NSStackView(views: SidebarTab.allCases.map(sidebarNavigationButton))
         navStack.orientation = .vertical
         navStack.alignment = .width
         navStack.spacing = 8
         navStack.translatesAutoresizingMaskIntoConstraints = false
+        for button in navStack.arrangedSubviews {
+            button.widthAnchor.constraint(equalTo: navStack.widthAnchor).isActive = true
+        }
 
         sidebar.addSubview(icon)
         sidebar.addSubview(brandStack)
@@ -651,31 +654,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             icon.heightAnchor.constraint(equalToConstant: 72),
 
             brandStack.topAnchor.constraint(equalTo: icon.bottomAnchor, constant: 14),
-            brandStack.leadingAnchor.constraint(equalTo: sidebar.leadingAnchor, constant: 18),
-            brandStack.trailingAnchor.constraint(equalTo: sidebar.trailingAnchor, constant: -18),
+            brandStack.leadingAnchor.constraint(equalTo: sidebar.leadingAnchor, constant: 16),
+            brandStack.trailingAnchor.constraint(equalTo: sidebar.trailingAnchor, constant: -16),
 
             navStack.topAnchor.constraint(equalTo: brandStack.bottomAnchor, constant: 28),
             navStack.leadingAnchor.constraint(equalTo: sidebar.leadingAnchor, constant: 18),
-            navStack.trailingAnchor.constraint(equalTo: sidebar.trailingAnchor, constant: -18),
-            generalButton.widthAnchor.constraint(equalTo: navStack.widthAnchor),
-            actionsButton.widthAnchor.constraint(equalTo: navStack.widthAnchor)
+            navStack.trailingAnchor.constraint(equalTo: sidebar.trailingAnchor, constant: -18)
         ])
 
+        refreshUsageMilestonesUI()
         return sidebar
     }
 
-    private func sidebarTitle(for tab: SidebarTab) -> String {
-        switch tab {
-        case .general:
-            return AppText.localized("通用", "General")
-        case .actions:
-            return AppText.localized("菜单功能", "Menu Actions")
-        }
-    }
-
-    private func sidebarNavigationButton(symbol: String, title: String, tab: SidebarTab) -> NSButton {
-        let button = NSButton(title: "", target: self, action: #selector(sidebarTabSelected(_:)))
-        button.identifier = NSUserInterfaceItemIdentifier(tab.identifier)
+    private func sidebarNavigationButton(_ tab: SidebarTab) -> SelectionButton {
+        let title = tab.title
+        let button = SelectionButton(title: "", target: self, action: #selector(sidebarTabSelected(_:)))
+        button.identifier = NSUserInterfaceItemIdentifier(tab.rawValue)
         button.translatesAutoresizingMaskIntoConstraints = false
         button.isBordered = false
         button.wantsLayer = true
@@ -683,8 +677,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         button.layer?.cornerCurve = .continuous
 
         let icon = NSImageView()
-        icon.image = MenuWishAssets.image(named: symbol, size: NSSize(width: 20, height: 20))
-            ?? NSImage(systemSymbolName: symbol, accessibilityDescription: title)
+        icon.image = NSImage(systemSymbolName: tab.symbol, accessibilityDescription: title)
         icon.setAccessibilityLabel(title)
         icon.symbolConfiguration = .init(pointSize: 15, weight: .semibold)
         icon.contentTintColor = .secondaryLabelColor
@@ -716,13 +709,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func generalContentView() -> NSView {
-        let statusSection = sectionTitle(AppText.localized("服务与状态", "Service & Status"), key: "section.status")
+        let statusSection = sectionTitle(AppText.localized("服务与状态", "Service & Status"))
 
         let authRow = authorizationRow()
         let menuRow = statusToggleRow()
         let statusPanel = settingsPanel(rows: [authRow, menuRow])
 
-        let preferencesSection = sectionTitle(AppText.localized("偏好", "Preferences"), key: "section.preferences")
+        let preferencesSection = sectionTitle(AppText.localized("偏好", "Preferences"))
         let languageRow = settingsPopUpRow(
             symbol: "character.bubble",
             title: AppText.localized("语言", "Language"),
@@ -766,29 +759,39 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             symbol: "info.circle",
             title: AppText.localized("当前版本", "Current Version"),
             version: currentVersionString,
-            detail: AppText.localized("可检查最新版本与发布日志", "Check latest version and release notes"),
-            buttonTitle: AppText.localized("检查", "Check"),
+            detail: AppText.localized("可检查最新版本并自动安装更新", "Check for updates and install automatically"),
+            buttonTitle: AppText.localized("检查更新", "Check"),
             action: #selector(checkForUpdates)
         )
         updateStatusLabel = versionRow.detailLabel
         updateCheckButton = versionRow.button
         refreshUpdateControls()
 
-        let githubRow = settingsButtonRow(
+        let autoUpdateRow = autoUpdateToggleRow()
+        let starRow = settingsButtonRow(
             symbol: "github",
-            title: "GitHub",
-            detail: "github.com/Goonwb/MenuWish",
-            buttonTitle: AppText.localized("前往", "Visit"),
+            title: AppText.localized("喜欢 MenuWish 吗？", "Enjoying MenuWish?"),
+            detail: usageMilestones.starRowDetail(isEnglish: AppText.isEnglish),
+            buttonTitle: AppText.localized("点个 Star", "Star"),
             action: #selector(openGitHubProfile)
         )
 
-        let projectSection = sectionTitle(AppText.localized("关于", "About"), key: "section.about")
+        starDetailLabel = starRow.detailLabel
+        let projectSection = sectionTitle(AppText.localized("关于", "About"))
         let projectPanel = settingsPanel(rows: [
             versionRow.row,
-            githubRow.row
+            autoUpdateRow,
+            starRow.row
         ])
 
-        let stack = NSStackView(views: [
+        var views: [NSView] = []
+        var bannerView: NSView?
+        if usageMilestones.shouldShowPostUpdateBanner(for: currentVersionString) {
+            let banner = postUpdateWelcomeBanner()
+            bannerView = banner
+            views.append(banner)
+        }
+        views.append(contentsOf: [
             statusSection,
             statusPanel,
             preferencesSection,
@@ -796,9 +799,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             projectSection,
             projectPanel
         ])
+
+        let stack = NSStackView(views: views)
         stack.orientation = .vertical
         stack.alignment = .width
         stack.spacing = 0
+        stack.detachesHiddenViews = true
+        if let bannerView {
+            stack.setCustomSpacing(20, after: bannerView)
+        }
         stack.setCustomSpacing(10, after: statusSection)
         stack.setCustomSpacing(24, after: statusPanel)
         stack.setCustomSpacing(10, after: preferencesSection)
@@ -813,19 +822,283 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return stack
     }
 
-    private func actionsContentView() -> NSView {
-        let layoutCard = menuLayoutAndPreviewCard()
-        let stack = NSStackView(views: [layoutCard])
+    private func milestonesContentView() -> NSView {
+        _ = usageMilestones.syncExtensionUsage()
+        let isEnglish = AppText.isEnglish
+        let countCard = milestoneCountCard(isEnglish: isEnglish)
+
+        let iconsSection = sectionTitle(AppText.localized("图标收藏", "Icon Collection"))
+        let progress = "\(usageMilestones.unlockedIconCount) / \(AppIconVariant.allCases.count)"
+        let unlocked = NSTextField(labelWithString: isEnglish ? "\(progress) unlocked" : "已解锁 \(progress)")
+        unlocked.font = .monospacedDigitSystemFont(ofSize: 12, weight: .medium)
+        unlocked.textColor = .secondaryLabelColor
+        if appIcons.needsRetry {
+            unlocked.stringValue = AppText.localized("系统图标未同步，点按所选图标重试", "Icon not synced. Click the selected icon to retry.")
+            unlocked.textColor = .systemOrange
+        }
+        unlocked.translatesAutoresizingMaskIntoConstraints = false
+        iconsSection.addSubview(unlocked)
+        unlocked.trailingAnchor.constraint(equalTo: iconsSection.trailingAnchor, constant: -6).isActive = true
+        unlocked.centerYAnchor.constraint(equalTo: iconsSection.centerYAnchor).isActive = true
+
+        let stack = NSStackView(views: [countCard, iconsSection, appIconsCollectionCard(isEnglish: isEnglish)])
         stack.orientation = .vertical
         stack.alignment = .width
-        stack.spacing = 0
-        stack.setCustomSpacing(22, after: layoutCard)
-        stack.translatesAutoresizingMaskIntoConstraints = false
+        stack.spacing = 10
+        stack.setCustomSpacing(20, after: countCard)
+        stack.widthAnchor.constraint(equalToConstant: contentWidth).isActive = true
+        return stack
+    }
 
-        stack.addArrangedSubview(menuActionsCard())
+    private func milestoneCountCard(isEnglish: Bool) -> NSView {
+        let card = plainCard(height: 170, cornerRadius: 16, fixedWidth: contentWidth)
+        let total = usageMilestones.totalActionCount
+        let window = UsageActivity()
+        displayedUsage = (total, window.today)
+        let heatmap = UsageHeatmapView(activity: window, counts: usageMilestones.currentSnapshot.daily,
+                                       accent: brandIconGreen, isEnglish: isEnglish)
+        usageHeatmap = heatmap
+        let title = NSTextField(labelWithString: isEnglish ? "Total uses" : "累计使用")
+        title.font = .systemFont(ofSize: 13, weight: .medium)
+        title.textColor = .secondaryLabelColor
+        let number = NSTextField(labelWithString: total.formatted())
+        number.font = .monospacedDigitSystemFont(ofSize: 26, weight: .bold)
+        number.textColor = brandIconGreen
+        let unit = NSTextField(labelWithString: isEnglish ? "" : "次")
+        unit.font = title.font
+        unit.textColor = title.textColor
+        let count = NSStackView(views: [title, number, unit])
+        count.alignment = .lastBaseline
+        count.spacing = 5
+        count.setCustomSpacing(9, after: title)
+
+        let goal = NSTextField(labelWithString: "")
+        goal.font = .systemFont(ofSize: 12, weight: .medium)
+        goal.textColor = .secondaryLabelColor
+        let reward = NSImageView()
+        reward.imageScaling = .scaleProportionallyUpOrDown
+        if let next = usageMilestones.nextIconToUnlock {
+            let remaining = next.unlockThreshold - total
+            let name = next.title(isEnglish: isEnglish)
+            goal.stringValue = isEnglish
+                ? "\(remaining) more \(remaining == 1 ? "use" : "uses") to unlock \(name)"
+                : "再用 \(remaining) 次解锁「\(name)」"
+            reward.image = appIcons.image(for: next)
+        } else {
+            goal.stringValue = isEnglish ? "Collection complete" : "已集齐全部图标"
+            reward.image = NSImage(systemSymbolName: "checkmark.seal.fill", accessibilityDescription: nil)
+            reward.contentTintColor = brandIconGreen
+        }
+        let target = NSStackView(views: [goal, reward])
+        target.spacing = 5
+        for view in [count, target, heatmap] {
+            view.translatesAutoresizingMaskIntoConstraints = false
+            card.addSubview(view)
+        }
         NSLayoutConstraint.activate([
-            stack.widthAnchor.constraint(equalToConstant: contentWidth)
+            count.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 20),
+            count.centerYAnchor.constraint(equalTo: card.topAnchor, constant: 28),
+            target.centerYAnchor.constraint(equalTo: count.centerYAnchor),
+            target.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -18),
+            target.leadingAnchor.constraint(greaterThanOrEqualTo: count.trailingAnchor, constant: 10),
+            reward.widthAnchor.constraint(equalToConstant: 36),
+            reward.heightAnchor.constraint(equalTo: reward.widthAnchor),
+            heatmap.centerXAnchor.constraint(equalTo: card.centerXAnchor),
+            heatmap.topAnchor.constraint(equalTo: card.topAnchor, constant: 53)
         ])
+        return card
+    }
+
+    private func appIconsCollectionCard(isEnglish: Bool) -> NSView {
+        let card = plainCard(height: nil, cornerRadius: 16, fixedWidth: contentWidth)
+        let variants = AppIconVariant.allCases
+        let columns = 4
+        let grid = NSStackView()
+        grid.orientation = .vertical
+        grid.alignment = .width
+        grid.spacing = 8
+        grid.translatesAutoresizingMaskIntoConstraints = false
+        for start in stride(from: 0, to: variants.count, by: columns) {
+            let cells = variants[start...].prefix(columns).map { appIconVariantCell($0, isEnglish: isEnglish) }
+            let row = NSStackView(views: cells)
+            row.distribution = .fillEqually
+            row.spacing = grid.spacing
+            grid.addArrangedSubview(row)
+            row.widthAnchor.constraint(equalTo: grid.widthAnchor).isActive = true
+        }
+        card.addSubview(grid)
+        NSLayoutConstraint.activate([
+            grid.topAnchor.constraint(equalTo: card.topAnchor, constant: 12),
+            grid.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -12),
+            grid.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 12),
+            grid.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -12)
+        ])
+        return card
+    }
+
+    private func styleIconVariantCell(_ cell: SelectionButton) {
+        cell.selectedBorderColor = brandIconGreen
+        cell.selectedBackgroundColor = brandIconGreen.withAlphaComponent(usesDarkAppearance ? 0.14 : 0.075)
+        let ink: NSColor = usesDarkAppearance ? .white : .black
+        cell.defaultBackgroundColor = ink.withAlphaComponent(usesDarkAppearance ? 0.03 : 0.02)
+        cell.hoverBackgroundColor = ink.withAlphaComponent(usesDarkAppearance ? 0.07 : 0.045)
+        cell.defaultBorderColor = ink.withAlphaComponent(usesDarkAppearance ? 0.09 : 0.07)
+        cell.updateAppearance()
+    }
+
+    private func appIconVariantCell(_ variant: AppIconVariant, isEnglish: Bool) -> NSView {
+        let total = usageMilestones.totalActionCount
+        let enabled = usageMilestones.canSelectIcon(variant)
+        let selected = variant == usageMilestones.selectedIconVariant
+        let title = variant.title(isEnglish: isEnglish)
+        let cell = SelectionButton(title: "", target: self, action: #selector(iconVariantSelected(_:)))
+        cell.identifier = NSUserInterfaceItemIdentifier(variant.rawValue)
+        cell.setAccessibilityLabel(title)
+        cell.isBordered = false
+        cell.isEnabled = enabled
+        cell.wantsLayer = true
+        cell.layer?.cornerRadius = 12
+        cell.layer?.cornerCurve = .continuous
+        cell.isSelected = selected
+        iconVariantCells.append(cell)
+        styleIconVariantCell(cell)
+
+        let icon = NSImageView(image: appIcons.image(for: variant))
+        icon.imageScaling = .scaleProportionallyUpOrDown
+        icon.alphaValue = enabled ? 1 : 0.55
+        let name = NSTextField(labelWithString: title)
+        name.font = .systemFont(ofSize: 12, weight: selected ? .semibold : .medium)
+        name.textColor = selected ? .labelColor : .secondaryLabelColor
+        name.lineBreakMode = .byTruncatingTail
+
+        let status = NSTextField(labelWithString: "")
+        status.font = .systemFont(ofSize: 10.5, weight: selected ? .semibold : .regular)
+        status.textColor = selected ? brandIconGreen : .secondaryLabelColor
+        let caption = NSStackView(views: [status])
+        if !enabled {
+            let lock = NSImageView()
+            lock.image = NSImage(systemSymbolName: "lock.fill", accessibilityDescription: nil)
+            lock.symbolConfiguration = .init(pointSize: 9, weight: .semibold)
+            lock.contentTintColor = .secondaryLabelColor
+            caption.insertArrangedSubview(lock, at: 0)
+            caption.spacing = 3
+            status.font = .monospacedDigitSystemFont(ofSize: 10.5, weight: .regular)
+            status.stringValue = isEnglish ? "\(variant.unlockThreshold) uses" : "\(variant.unlockThreshold) 次解锁"
+            let remaining = variant.unlockThreshold - total
+            cell.toolTip = isEnglish ? "\(remaining) more \(remaining == 1 ? "use" : "uses") to unlock" : "再使用 \(remaining) 次即可解锁"
+            cell.setAccessibilityHelp(cell.toolTip)
+        } else {
+            status.stringValue = selected ? AppText.localized("使用中", "Active") : AppText.localized("已解锁", "Unlocked")
+        }
+
+        cell.setAccessibilityValue(status.stringValue)
+        let stack = NSStackView(views: [icon, name, caption])
+        stack.orientation = .vertical
+        stack.alignment = .centerX
+        stack.spacing = 3
+        stack.setCustomSpacing(5, after: icon)
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        cell.addSubview(stack)
+        NSLayoutConstraint.activate([
+            cell.heightAnchor.constraint(equalToConstant: 140),
+            stack.topAnchor.constraint(equalTo: cell.topAnchor, constant: 10),
+            stack.centerXAnchor.constraint(equalTo: cell.centerXAnchor),
+            stack.widthAnchor.constraint(lessThanOrEqualTo: cell.widthAnchor, constant: -16),
+            icon.widthAnchor.constraint(equalToConstant: 82),
+            icon.heightAnchor.constraint(equalToConstant: 82)
+        ])
+        return cell
+    }
+
+    @objc private func iconVariantSelected(_ sender: NSButton) {
+        guard let raw = sender.identifier?.rawValue,
+              let variant = AppIconVariant(rawValue: raw),
+              variant != usageMilestones.selectedIconVariant || appIcons.needsRetry,
+              usageMilestones.selectIconVariant(variant) else {
+            return
+        }
+        let icon = appIcons.apply(variant, userInitiated: true)
+        sidebarIconButton?.image = icon
+        animateSidebarIcon(wiggle: false)
+        reloadPreservingScroll()
+    }
+
+    private func autoUpdateToggleRow() -> NSView {
+        let row = NSView()
+        row.translatesAutoresizingMaskIntoConstraints = false
+
+        let color = iconColor(forSymbol: "bell.badge")
+        let iconTile = NSView()
+        iconTile.translatesAutoresizingMaskIntoConstraints = false
+        iconTile.wantsLayer = true
+        iconTile.layer?.cornerRadius = 11
+        iconTile.layer?.cornerCurve = .continuous
+        iconTile.layer?.backgroundColor = tintBackgroundColor(for: color).cgColor
+        registerIconTile(iconTile, color: color)
+
+        let icon = NSImageView()
+        icon.image = NSImage(systemSymbolName: "bell.badge", accessibilityDescription: nil)
+            ?? NSImage(systemSymbolName: "bell", accessibilityDescription: nil)
+        icon.symbolConfiguration = .init(pointSize: 17, weight: .semibold)
+        icon.contentTintColor = color
+        icon.translatesAutoresizingMaskIntoConstraints = false
+        iconTile.addSubview(icon)
+
+        let titleLabel = NSTextField(labelWithString: AppText.localized("自动检查更新", "Automatic Update Checks"))
+        titleLabel.font = .systemFont(ofSize: 13.5, weight: .semibold)
+        titleLabel.textColor = .labelColor
+        titleLabel.lineBreakMode = .byTruncatingTail
+        titleLabel.translatesAutoresizingMaskIntoConstraints = false
+
+        let detailLabel = NSTextField(labelWithString: AppText.localized(
+            "在后台定期检查，发现新版本时发送系统通知",
+            "Check quietly in the background and notify when updates arrive"
+        ))
+        detailLabel.font = .systemFont(ofSize: 11.5)
+        detailLabel.textColor = .secondaryLabelColor
+        detailLabel.lineBreakMode = .byTruncatingTail
+        detailLabel.translatesAutoresizingMaskIntoConstraints = false
+
+        let toggle = NSSwitch()
+        toggle.translatesAutoresizingMaskIntoConstraints = false
+        toggle.target = self
+        toggle.action = #selector(autoUpdateCheckToggled(_:))
+        toggle.state = preferenceValue(for: MenuWishPreferences.isAutoUpdateCheckEnabled) ? .on : .off
+
+        autoUpdateSwitch = toggle
+
+        row.addSubview(iconTile)
+        row.addSubview(titleLabel)
+        row.addSubview(detailLabel)
+        row.addSubview(toggle)
+
+        NSLayoutConstraint.activate([
+            row.heightAnchor.constraint(equalToConstant: 64),
+            iconTile.leadingAnchor.constraint(equalTo: row.leadingAnchor, constant: 18),
+            iconTile.centerYAnchor.constraint(equalTo: row.centerYAnchor),
+            iconTile.widthAnchor.constraint(equalToConstant: 38),
+            iconTile.heightAnchor.constraint(equalToConstant: 38),
+            icon.centerXAnchor.constraint(equalTo: iconTile.centerXAnchor),
+            icon.centerYAnchor.constraint(equalTo: iconTile.centerYAnchor),
+            titleLabel.leadingAnchor.constraint(equalTo: iconTile.trailingAnchor, constant: 16),
+            titleLabel.trailingAnchor.constraint(lessThanOrEqualTo: toggle.leadingAnchor, constant: -14),
+            titleLabel.topAnchor.constraint(equalTo: row.topAnchor, constant: 13),
+            detailLabel.leadingAnchor.constraint(equalTo: titleLabel.leadingAnchor),
+            detailLabel.trailingAnchor.constraint(lessThanOrEqualTo: toggle.leadingAnchor, constant: -14),
+            detailLabel.topAnchor.constraint(equalTo: titleLabel.bottomAnchor, constant: 5),
+            toggle.trailingAnchor.constraint(equalTo: row.trailingAnchor, constant: -18),
+            toggle.centerYAnchor.constraint(equalTo: row.centerYAnchor)
+        ])
+
+        return row
+    }
+
+    private func actionsContentView() -> NSView {
+        let stack = NSStackView(views: [menuLayoutAndPreviewCard(), menuActionsCard()])
+        stack.orientation = .vertical
+        stack.alignment = .width
+        stack.spacing = 22
+        stack.widthAnchor.constraint(equalToConstant: contentWidth).isActive = true
         return stack
     }
 
@@ -975,15 +1248,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         scroll.hasVerticalScroller = true
         scroll.autohidesScrollers = true
         scroll.drawsBackground = true
-        scroll.backgroundColor = usesDarkAppearance
-            ? NSColor(white: 0.12, alpha: 0.9)
-            : NSColor(white: 0.98, alpha: 0.95)
         scroll.wantsLayer = true
         scroll.layer?.cornerRadius = 10
         scroll.layer?.borderWidth = 0.5
-        scroll.layer?.borderColor = usesDarkAppearance
-            ? NSColor.white.withAlphaComponent(0.12).cgColor
-            : NSColor.black.withAlphaComponent(0.1).cgColor
         scroll.automaticallyAdjustsContentInsets = false
 
         let docView = CategoryReorderDocumentView()
@@ -1092,6 +1359,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func renderSheetList() {
         guard let stack = sheetStackView, let scroll = sheetScrollView else { return }
+        scroll.backgroundColor = usesDarkAppearance
+            ? NSColor(white: 0.12, alpha: 0.9)
+            : NSColor(white: 0.98, alpha: 0.95)
+        scroll.layer?.borderColor = usesDarkAppearance
+            ? NSColor.white.withAlphaComponent(0.12).cgColor
+            : NSColor.black.withAlphaComponent(0.1).cgColor
         let origin = scroll.contentView.bounds.origin
         stack.subviews.forEach { $0.removeFromSuperview() }
 
@@ -1320,182 +1593,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @objc private func sheetDoneClicked(_ sender: NSButton) {
         guard let sheet = reorderSheet, let window = self.window else { return }
-        saveActionLayout(draftLayout)
+        preferences.set(draftLayout.serialized, forKey: MenuLayout.preferenceKey)
         for (action, enabled) in draftEnabledStates {
             preferences.set(enabled, forKey: action.preferenceKey)
         }
         preferences.synchronize()
         MenuWishPreferences.mirrorValues(from: preferences)
-        refreshPreferenceControls()
-        reloadActionsPreservingScroll()
+        reloadPreservingScroll()
         window.endSheet(sheet, returnCode: .OK)
     }
 
-    private func settingsSegmentRow(
-        symbol: String,
-        title: String,
-        detail: String,
-        segments: [String],
-        selected: Int,
-        action: Selector
-    ) -> (row: NSView, control: NSSegmentedControl) {
-        let row = NSView()
-        row.translatesAutoresizingMaskIntoConstraints = false
-
-        let color = iconColor(forSymbol: symbol)
-        let iconTile = NSView()
-        iconTile.translatesAutoresizingMaskIntoConstraints = false
-        iconTile.wantsLayer = true
-        iconTile.layer?.cornerRadius = 11
-        iconTile.layer?.cornerCurve = .continuous
-        iconTile.layer?.backgroundColor = tintBackgroundColor(for: color).cgColor
-        registerIconTile(iconTile, color: color)
-
-        let icon = NSImageView()
-        icon.image = NSImage(systemSymbolName: symbol, accessibilityDescription: title)
-        icon.symbolConfiguration = .init(pointSize: 18, weight: .semibold)
-        icon.contentTintColor = color
-        icon.translatesAutoresizingMaskIntoConstraints = false
-        iconTile.addSubview(icon)
-
-        let titleLabel = NSTextField(labelWithString: title)
-        titleLabel.font = .systemFont(ofSize: 13.5, weight: .semibold)
-        titleLabel.textColor = .labelColor
-        titleLabel.lineBreakMode = .byTruncatingTail
-        titleLabel.maximumNumberOfLines = 1
-        titleLabel.translatesAutoresizingMaskIntoConstraints = false
-
-        let detailLabel = NSTextField(labelWithString: detail)
-        detailLabel.font = .systemFont(ofSize: 11.5)
-        detailLabel.textColor = .secondaryLabelColor
-        detailLabel.lineBreakMode = .byTruncatingTail
-        detailLabel.maximumNumberOfLines = 1
-        detailLabel.translatesAutoresizingMaskIntoConstraints = false
-
-        let seg = NSSegmentedControl(labels: segments, trackingMode: .selectOne, target: self, action: action)
-        seg.controlSize = .regular
-        seg.selectedSegment = selected
-        seg.translatesAutoresizingMaskIntoConstraints = false
-
-        row.addSubview(iconTile)
-        row.addSubview(titleLabel)
-        row.addSubview(detailLabel)
-        row.addSubview(seg)
-
-        NSLayoutConstraint.activate([
-            row.heightAnchor.constraint(equalToConstant: 64),
-            iconTile.leadingAnchor.constraint(equalTo: row.leadingAnchor, constant: 18),
-            iconTile.centerYAnchor.constraint(equalTo: row.centerYAnchor),
-            iconTile.widthAnchor.constraint(equalToConstant: 38),
-            iconTile.heightAnchor.constraint(equalToConstant: 38),
-
-            icon.centerXAnchor.constraint(equalTo: iconTile.centerXAnchor),
-            icon.centerYAnchor.constraint(equalTo: iconTile.centerYAnchor),
-            icon.widthAnchor.constraint(equalToConstant: 22),
-            icon.heightAnchor.constraint(equalToConstant: 22),
-
-            titleLabel.leadingAnchor.constraint(equalTo: iconTile.trailingAnchor, constant: 16),
-            titleLabel.trailingAnchor.constraint(lessThanOrEqualTo: seg.leadingAnchor, constant: -12),
-            titleLabel.topAnchor.constraint(equalTo: row.topAnchor, constant: 13),
-
-            detailLabel.leadingAnchor.constraint(equalTo: titleLabel.leadingAnchor),
-            detailLabel.trailingAnchor.constraint(lessThanOrEqualTo: seg.leadingAnchor, constant: -12),
-            detailLabel.topAnchor.constraint(equalTo: titleLabel.bottomAnchor, constant: 5),
-
-            seg.trailingAnchor.constraint(equalTo: row.trailingAnchor, constant: -18),
-            seg.centerYAnchor.constraint(equalTo: row.centerYAnchor)
-        ])
-
-        return (row, seg)
-    }
-
-    private func settingsActionRow(
-        symbol: String,
-        title: String,
-        detail: String,
-        buttonTitle: String,
-        action: Selector
-    ) -> (row: NSView, button: NSButton) {
-        let row = NSView()
-        row.translatesAutoresizingMaskIntoConstraints = false
-
-        let color = iconColor(forSymbol: symbol)
-        let iconTile = NSView()
-        iconTile.translatesAutoresizingMaskIntoConstraints = false
-        iconTile.wantsLayer = true
-        iconTile.layer?.cornerRadius = 11
-        iconTile.layer?.cornerCurve = .continuous
-        iconTile.layer?.backgroundColor = tintBackgroundColor(for: color).cgColor
-        registerIconTile(iconTile, color: color)
-
-        let icon = NSImageView()
-        icon.image = NSImage(systemSymbolName: symbol, accessibilityDescription: title)
-        icon.symbolConfiguration = .init(pointSize: 18, weight: .semibold)
-        icon.contentTintColor = color
-        icon.translatesAutoresizingMaskIntoConstraints = false
-        iconTile.addSubview(icon)
-
-        let titleLabel = NSTextField(labelWithString: title)
-        titleLabel.font = .systemFont(ofSize: 13.5, weight: .semibold)
-        titleLabel.textColor = .labelColor
-        titleLabel.lineBreakMode = .byTruncatingTail
-        titleLabel.maximumNumberOfLines = 1
-        titleLabel.translatesAutoresizingMaskIntoConstraints = false
-
-        let detailLabel = NSTextField(labelWithString: detail)
-        detailLabel.font = .systemFont(ofSize: 11.5)
-        detailLabel.textColor = .secondaryLabelColor
-        detailLabel.lineBreakMode = .byTruncatingTail
-        detailLabel.maximumNumberOfLines = 1
-        detailLabel.translatesAutoresizingMaskIntoConstraints = false
-
-        let button = NSButton(title: buttonTitle, target: self, action: action)
-        button.translatesAutoresizingMaskIntoConstraints = false
-        button.bezelStyle = .rounded
-        button.controlSize = .regular
-
-        row.addSubview(iconTile)
-        row.addSubview(titleLabel)
-        row.addSubview(detailLabel)
-        row.addSubview(button)
-
-        NSLayoutConstraint.activate([
-            row.heightAnchor.constraint(equalToConstant: 64),
-            iconTile.leadingAnchor.constraint(equalTo: row.leadingAnchor, constant: 18),
-            iconTile.centerYAnchor.constraint(equalTo: row.centerYAnchor),
-            iconTile.widthAnchor.constraint(equalToConstant: 38),
-            iconTile.heightAnchor.constraint(equalToConstant: 38),
-
-            icon.centerXAnchor.constraint(equalTo: iconTile.centerXAnchor),
-            icon.centerYAnchor.constraint(equalTo: iconTile.centerYAnchor),
-            icon.widthAnchor.constraint(equalToConstant: 22),
-            icon.heightAnchor.constraint(equalToConstant: 22),
-
-            titleLabel.leadingAnchor.constraint(equalTo: iconTile.trailingAnchor, constant: 16),
-            titleLabel.trailingAnchor.constraint(lessThanOrEqualTo: button.leadingAnchor, constant: -12),
-            titleLabel.topAnchor.constraint(equalTo: row.topAnchor, constant: 13),
-
-            detailLabel.leadingAnchor.constraint(equalTo: titleLabel.leadingAnchor),
-            detailLabel.trailingAnchor.constraint(lessThanOrEqualTo: button.leadingAnchor, constant: -12),
-            detailLabel.topAnchor.constraint(equalTo: titleLabel.bottomAnchor, constant: 5),
-
-            button.trailingAnchor.constraint(equalTo: row.trailingAnchor, constant: -18),
-            button.centerYAnchor.constraint(equalTo: row.centerYAnchor),
-            button.heightAnchor.constraint(equalToConstant: 30),
-            button.widthAnchor.constraint(greaterThanOrEqualToConstant: 72)
-        ])
-
-        return (row, button)
-    }
-
-    private func saveActionLayout(_ layout: MenuLayout) {
-        preferences.set(layout.serialized, forKey: MenuLayout.preferenceKey)
-        preferences.synchronize()
-        MenuWishPreferences.mirrorValues(from: preferences)
-        reloadActionsPreservingScroll()
-    }
-
-    private func reloadActionsPreservingScroll() {
+    private func reloadPreservingScroll() {
         let oldScroll = contentContainer?.subviews.first as? NSScrollView
         let origin = oldScroll?.contentView.bounds.origin ?? .zero
         reloadCurrentTab()
@@ -1506,7 +1614,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         scroll.reflectScrolledClipView(scroll.contentView)
     }
 
-    private func sectionTitle(_ title: String, key: String? = nil) -> NSView {
+    private func sectionTitle(_ title: String) -> NSView {
         let container = NSView()
         container.translatesAutoresizingMaskIntoConstraints = false
 
@@ -1514,9 +1622,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         label.font = .systemFont(ofSize: 14.5, weight: .bold)
         label.textColor = .secondaryLabelColor
         label.translatesAutoresizingMaskIntoConstraints = false
-        if let key {
-            sectionTitleLabels[key] = label
-        }
 
         container.addSubview(label)
 
@@ -1531,7 +1636,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return container
     }
 
-    private func categoryHeader(_ title: String, key: String? = nil) -> NSView {
+    private func categoryHeader(_ title: String) -> NSView {
         let container = NSView()
         container.translatesAutoresizingMaskIntoConstraints = false
 
@@ -1539,9 +1644,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         label.font = .systemFont(ofSize: 11.5, weight: .medium)
         label.textColor = .secondaryLabelColor
         label.translatesAutoresizingMaskIntoConstraints = false
-        if let key {
-            sectionTitleLabels[key] = label
-        }
 
         container.addSubview(label)
 
@@ -1585,6 +1687,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
         } else {
             icon.image = NSImage(systemSymbolName: symbol, accessibilityDescription: title)
+                ?? NSImage(systemSymbolName: "sparkles", accessibilityDescription: title)
         }
         icon.symbolConfiguration = .init(pointSize: 18, weight: .semibold)
         icon.contentTintColor = color
@@ -1601,7 +1704,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let detailLabel = NSTextField(labelWithString: detail)
         detailLabel.font = .systemFont(ofSize: 11.5)
         detailLabel.textColor = .secondaryLabelColor
-        detailLabel.lineBreakMode = .byTruncatingMiddle
+        detailLabel.lineBreakMode = .byTruncatingTail
         detailLabel.maximumNumberOfLines = 1
         detailLabel.translatesAutoresizingMaskIntoConstraints = false
 
@@ -1609,7 +1712,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         button.translatesAutoresizingMaskIntoConstraints = false
         button.bezelStyle = .rounded
         button.controlSize = .regular
-        localizedButtons["github"] = button
 
         row.addSubview(iconTile)
         row.addSubview(titleLabel)
@@ -1711,9 +1813,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         button.translatesAutoresizingMaskIntoConstraints = false
         button.bezelStyle = .rounded
         button.controlSize = .regular
-        rowTitleLabels["version"] = titleLabel
-        rowDetailLabels["version"] = detailLabel
-        localizedButtons["version.check"] = button
 
         row.addSubview(iconTile)
         row.addSubview(titleLabel)
@@ -1752,97 +1851,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         ])
 
         return (row, detailLabel, button)
-    }
-
-    private func settingsLinkRow(
-        symbol: String,
-        title: String,
-        detail: String,
-        action: Selector
-    ) -> NSView {
-        let row = ClickableRowView()
-        row.translatesAutoresizingMaskIntoConstraints = false
-        row.target = self
-        row.action = action
-
-        let color = iconColor(forSymbol: symbol)
-        let iconTile = NSView()
-        iconTile.translatesAutoresizingMaskIntoConstraints = false
-        iconTile.wantsLayer = true
-        iconTile.layer?.cornerRadius = 11
-        iconTile.layer?.cornerCurve = .continuous
-        iconTile.layer?.backgroundColor = tintBackgroundColor(for: color).cgColor
-        registerIconTile(iconTile, color: color)
-
-        let icon = NSImageView()
-        if symbol == "github" {
-            if let image = NSImage(named: "github") {
-                image.isTemplate = true
-                icon.image = image
-            } else {
-                icon.image = NSImage(systemSymbolName: "globe", accessibilityDescription: title)
-            }
-        } else {
-            icon.image = NSImage(systemSymbolName: symbol, accessibilityDescription: title)
-        }
-        icon.symbolConfiguration = .init(pointSize: 18, weight: .semibold)
-        icon.contentTintColor = color
-        icon.translatesAutoresizingMaskIntoConstraints = false
-        iconTile.addSubview(icon)
-
-        let titleLabel = NSTextField(labelWithString: title)
-        titleLabel.font = .systemFont(ofSize: 13.5, weight: .semibold)
-        titleLabel.textColor = .labelColor
-        titleLabel.lineBreakMode = .byTruncatingTail
-        titleLabel.maximumNumberOfLines = 1
-        titleLabel.translatesAutoresizingMaskIntoConstraints = false
-
-        let detailLabel = NSTextField(labelWithString: detail)
-        detailLabel.font = .systemFont(ofSize: 11.5)
-        detailLabel.textColor = .secondaryLabelColor
-        detailLabel.lineBreakMode = .byTruncatingMiddle
-        detailLabel.maximumNumberOfLines = 1
-        detailLabel.translatesAutoresizingMaskIntoConstraints = false
-
-        let chevron = NSImageView()
-        chevron.image = NSImage(systemSymbolName: "chevron.right", accessibilityDescription: "")
-        chevron.symbolConfiguration = .init(pointSize: 12, weight: .bold)
-        chevron.contentTintColor = .tertiaryLabelColor
-        chevron.translatesAutoresizingMaskIntoConstraints = false
-
-        row.addSubview(iconTile)
-        row.addSubview(titleLabel)
-        row.addSubview(detailLabel)
-        row.addSubview(chevron)
-
-        NSLayoutConstraint.activate([
-            row.heightAnchor.constraint(equalToConstant: 64),
-
-            iconTile.leadingAnchor.constraint(equalTo: row.leadingAnchor, constant: 18),
-            iconTile.centerYAnchor.constraint(equalTo: row.centerYAnchor),
-            iconTile.widthAnchor.constraint(equalToConstant: 38),
-            iconTile.heightAnchor.constraint(equalToConstant: 38),
-
-            icon.centerXAnchor.constraint(equalTo: iconTile.centerXAnchor),
-            icon.centerYAnchor.constraint(equalTo: iconTile.centerYAnchor),
-            icon.widthAnchor.constraint(equalToConstant: 22),
-            icon.heightAnchor.constraint(equalToConstant: 22),
-
-            titleLabel.leadingAnchor.constraint(equalTo: iconTile.trailingAnchor, constant: 16),
-            titleLabel.trailingAnchor.constraint(lessThanOrEqualTo: chevron.leadingAnchor, constant: -12),
-            titleLabel.topAnchor.constraint(equalTo: row.topAnchor, constant: 13),
-
-            detailLabel.leadingAnchor.constraint(equalTo: titleLabel.leadingAnchor),
-            detailLabel.trailingAnchor.constraint(lessThanOrEqualTo: chevron.leadingAnchor, constant: -12),
-            detailLabel.topAnchor.constraint(equalTo: titleLabel.bottomAnchor, constant: 5),
-
-            chevron.trailingAnchor.constraint(equalTo: row.trailingAnchor, constant: -22),
-            chevron.centerYAnchor.constraint(equalTo: row.centerYAnchor),
-            chevron.widthAnchor.constraint(equalToConstant: 12),
-            chevron.heightAnchor.constraint(equalToConstant: 12)
-        ])
-
-        return row
     }
 
     private func settingsPopUpRow(
@@ -1893,19 +1901,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         popup.controlSize = .regular
         popup.target = self
         popup.action = action
-        rowTitleLabels[key] = titleLabel
-        rowDetailLabels[key] = detailLabel
         popupControls[key] = popup
-
-        items.forEach { item in
-            popup.addItem(withTitle: item.title)
-            popup.lastItem?.representedObject = item.value
-        }
-
-        let selectedValue = MenuWishPreferences.string(key, in: preferences)
-        if let selectedItem = popup.itemArray.first(where: { $0.representedObject as? String == selectedValue }) {
-            popup.select(selectedItem)
-        }
+        updatePopup(key, items: items)
 
         row.addSubview(iconTile)
         row.addSubview(titleLabel)
@@ -1977,7 +1974,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             action: #selector(openExtensionSettings)
         )
         button.isHidden = finderExtensionEnabled
-        localizedButtons["authorization"] = button
 
         row.addSubview(iconTile)
         row.addSubview(textStack)
@@ -2030,13 +2026,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         registerIconTile(iconTile, color: color)
 
         let icon = NSImageView()
-        icon.image = NSImage(systemSymbolName: "power", accessibilityDescription: AppText.localized("右键菜单", "Context Menu"))
+        icon.image = NSImage(systemSymbolName: "power", accessibilityDescription: AppText.localized("MenuWish", "MenuWish"))
         icon.symbolConfiguration = .init(pointSize: 18, weight: .semibold)
         icon.contentTintColor = color
         icon.translatesAutoresizingMaskIntoConstraints = false
         iconTile.addSubview(icon)
 
-        let titleLabel = NSTextField(labelWithString: AppText.localized("右键菜单服务", "Context Menu Service"))
+        let titleLabel = NSTextField(labelWithString: AppText.localized("MenuWish 服务", "MenuWish Service"))
         titleLabel.font = .systemFont(ofSize: 13.5, weight: .semibold)
         titleLabel.textColor = .labelColor
         titleLabel.lineBreakMode = .byTruncatingTail
@@ -2092,10 +2088,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         preferenceSwitches[key] = toggle
         preferenceRows[key] = row
         statusDetailLabels[key] = detailLabel
-        rowTitleLabels[key] = titleLabel
-        rowDetailLabels[key] = detailLabel
-        preferenceIconViews[key] = icon
-        preferenceIconTiles[key] = iconTile
+        menuPowerIcon = icon
+        menuPowerTile = iconTile
 
         return row
     }
@@ -2181,6 +2175,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         iconTileColors[ObjectIdentifier(tile)] = color
     }
 
+    private var brandIconGreen: NSColor {
+        NSColor(name: nil) { appearance in
+            let isDark = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+            return isDark
+                ? NSColor(srgbRed: 0.251, green: 0.761, blue: 0.494, alpha: 1.0)
+                : NSColor(srgbRed: 0.090, green: 0.580, blue: 0.369, alpha: 1.0)
+        }
+    }
+
     private func iconColor(forSymbol symbol: String) -> NSColor {
         if let color = MenuWishAssets.actionColor(for: symbol) { return color }
         switch symbol {
@@ -2196,12 +2199,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return .systemGreen
         case "sparkles":
             return .controlAccentColor
+        case "wand.and.stars":
+            return brandIconGreen
         case "markdown", "doc.richtext", "character.bubble":
             return .systemBlue
         case "circle.lefthalf.filled":
             return .systemOrange
         case "info.circle":
             return .controlAccentColor
+        case "bell.badge":
+            return .systemBlue
         case "github":
             return .labelColor
         default:
@@ -2310,10 +2317,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         preferenceSwitches[key] = toggle
         preferenceRows[key] = row
         statusDetailLabels[key] = detailLabel
-        rowTitleLabels[key] = titleLabel
-        rowDetailLabels[key] = detailLabel
-        preferenceIconViews[key] = icon
-        preferenceIconTiles[key] = iconTile
 
         row.addSubview(iconTile)
         row.addSubview(textStack)
@@ -2381,18 +2384,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         toolbar.addSubview(previewTitle)
         toolbar.addSubview(seg)
 
-        let menuArea = NSView()
+        let menuArea = PreviewStageCanvasView()
         menuArea.translatesAutoresizingMaskIntoConstraints = false
-        menuArea.wantsLayer = true
-        menuArea.layer?.cornerRadius = 10
-        menuArea.layer?.cornerCurve = .continuous
-        menuArea.layer?.backgroundColor = usesDarkAppearance
-            ? NSColor(white: 0.12, alpha: 0.7).cgColor
-            : NSColor(white: 0.96, alpha: 1.0).cgColor
-        menuArea.layer?.borderWidth = 0
-        menuArea.layer?.borderColor = usesDarkAppearance
-            ? NSColor.white.withAlphaComponent(0.08).cgColor
-            : NSColor.black.withAlphaComponent(0.06).cgColor
+        menuArea.updateAppearance(isDark: usesDarkAppearance)
         card.addSubview(toolbar)
         card.addSubview(menuArea)
         self.previewMenuContainer = menuArea
@@ -2455,8 +2449,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return wrapper
     }
 
-    private func previewMenuIcon(named name: String) -> NSImage? {
-        MenuWishAssets.finderMenuImage(named: name,
+    private func previewMenuIcon(named name: String, highlighted: Bool = false) -> NSImage? {
+        if highlighted {
+            return MenuWishAssets.image(named: name, size: NSSize(width: 16, height: 16), tint: .white)
+                ?? MenuWishAssets.finderMenuImage(named: name,
+                    appearance: window?.effectiveAppearance ?? NSApp.effectiveAppearance)
+        }
+        return MenuWishAssets.finderMenuImage(named: name,
             appearance: window?.effectiveAppearance ?? NSApp.effectiveAppearance)
     }
 
@@ -2479,10 +2478,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let imgView = NSImageView()
         imgView.image = icon
         imgView.symbolConfiguration = .init(pointSize: 13, weight: .medium)
-        // Finder's baked monochrome images retain their color on selection.
-        // Only the contextual system items use template tinting here.
-        imgView.contentTintColor = icon?.isTemplate == true
-            ? (isDimmed ? .tertiaryLabelColor : .labelColor) : nil
+        // Highlighted rows render white icons; system items use template tinting.
+        imgView.contentTintColor = isHighlighted
+            ? .white
+            : (icon?.isTemplate == true ? (isDimmed ? .tertiaryLabelColor : .labelColor) : nil)
         imgView.translatesAutoresizingMaskIntoConstraints = false
         row.addSubview(imgView)
 
@@ -2564,10 +2563,54 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return box
     }
 
+    private func alignedSubmenuPreview(
+        parentBox: NSView,
+        parentHeight: CGFloat,
+        subBox: NSView?,
+        subHeight: CGFloat,
+        submenuOffsetY: CGFloat,
+        isServiceEnabled: Bool
+    ) -> NSView {
+        let wrapper = NSView()
+        wrapper.translatesAutoresizingMaskIntoConstraints = false
+        wrapper.alphaValue = isServiceEnabled ? 1 : 0.42
+        wrapper.addSubview(parentBox)
+
+        let totalHeight: CGFloat
+        if let subBox {
+            wrapper.addSubview(subBox)
+            totalHeight = max(parentHeight, submenuOffsetY + subHeight)
+            NSLayoutConstraint.activate([
+                parentBox.leadingAnchor.constraint(equalTo: wrapper.leadingAnchor),
+                parentBox.topAnchor.constraint(equalTo: wrapper.topAnchor),
+
+                subBox.leadingAnchor.constraint(equalTo: parentBox.trailingAnchor, constant: 2),
+                subBox.topAnchor.constraint(equalTo: parentBox.topAnchor, constant: submenuOffsetY),
+                subBox.trailingAnchor.constraint(equalTo: wrapper.trailingAnchor),
+
+                wrapper.heightAnchor.constraint(equalToConstant: totalHeight)
+            ])
+        } else {
+            totalHeight = parentHeight
+            NSLayoutConstraint.activate([
+                parentBox.leadingAnchor.constraint(equalTo: wrapper.leadingAnchor),
+                parentBox.trailingAnchor.constraint(equalTo: wrapper.trailingAnchor),
+                parentBox.topAnchor.constraint(equalTo: wrapper.topAnchor),
+                wrapper.heightAnchor.constraint(equalToConstant: totalHeight)
+            ])
+        }
+        return wrapper
+    }
+
+    private func previewBoxHeight(for rows: [NSView]) -> CGFloat {
+        rows.reduce(CGFloat(10 + max(0, rows.count - 1) * 2)) { $0 + $1.fittingSize.height }
+    }
+
     private func renderCategorizedPreview(in container: NSView, layout: MenuLayout, isServiceEnabled: Bool) {
         let values = Dictionary(uniqueKeysWithValues: MenuAction.allCases.map { ($0.preferenceKey, preferenceValue(for: $0.preferenceKey)) })
         let groups = layout.menuGroups(mode: .categorized, values: values)
-        let selected = groups.first { $0.category == previewCategory } ?? groups.first
+        let selectedIndex = groups.firstIndex { $0.category == previewCategory } ?? (groups.isEmpty ? nil : 0)
+        let selected = selectedIndex.map { groups[$0] }
         if let category = selected?.category { previewCategory = category }
 
         var parentRows: [NSView] = [simulatedMenuItem(
@@ -2575,8 +2618,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             title: AppText.localized("显示简介", "Get Info"), isDimmed: true), simulatedMenuDivider()]
         for group in groups {
             let title = group.title(isEnglish: AppText.isEnglish)
-            let row = simulatedMenuItem(icon: previewMenuIcon(named: "sparkles"),
-                title: title, hasChevron: true, isHighlighted: group.category == previewCategory)
+            let isHighlighted = group.category == previewCategory
+            let row = simulatedMenuItem(icon: previewMenuIcon(named: "sparkles", highlighted: isHighlighted),
+                title: title, hasChevron: true, isHighlighted: isHighlighted)
             let button = NSButton(title: "", target: self, action: #selector(previewCategorySelected(_:)))
             button.isBordered = false
             button.identifier = NSUserInterfaceItemIdentifier(group.category!.rawValue)
@@ -2600,26 +2644,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         parentRows.append(simulatedMenuDivider())
         parentRows.append(simulatedMenuItem(icon: NSImage(systemSymbolName: "wand.and.stars", accessibilityDescription: nil),
             title: AppText.localized("快速操作", "Quick Actions"), hasChevron: true, isDimmed: true))
-        let parent = categorizedPreviewBox(rows: parentRows, width: 220)
-        var boxes: [NSView] = [parent]
+        let parentHeight = previewBoxHeight(for: parentRows)
+        let parent = categorizedPreviewBox(rows: parentRows, width: 200)
+        var subBox: NSView?
+        var subHeight: CGFloat = 0
         if let selected {
             let rows = selected.actions.map { action in
                 simulatedMenuItem(icon: previewMenuIcon(named: action.symbolName),
                     title: action.title(isEnglish: AppText.isEnglish))
             }
-            boxes.append(categorizedPreviewBox(rows: rows, width: 235))
+            subHeight = previewBoxHeight(for: rows)
+            subBox = categorizedPreviewBox(rows: rows, width: 220)
         }
-        let menus = NSStackView(views: boxes)
-        menus.orientation = .horizontal
-        menus.alignment = .top
-        menus.spacing = 4
-        menus.translatesAutoresizingMaskIntoConstraints = false
-        menus.alphaValue = isServiceEnabled ? 1 : 0.42
+        // Align submenu's first row directly with the highlighted category row (Get Info 22 + spacing 2 + divider 7 + spacing 2 = 33).
+        let offsetY = CGFloat(33 + (selectedIndex ?? 0) * 24)
+        let menus = alignedSubmenuPreview(
+            parentBox: parent,
+            parentHeight: parentHeight,
+            subBox: subBox,
+            subHeight: subHeight,
+            submenuOffsetY: offsetY,
+            isServiceEnabled: isServiceEnabled
+        )
         container.addSubview(menus)
         NSLayoutConstraint.activate([
             menus.centerXAnchor.constraint(equalTo: container.centerXAnchor),
-            menus.topAnchor.constraint(equalTo: container.topAnchor, constant: 14),
-            menus.bottomAnchor.constraint(equalTo: container.bottomAnchor, constant: -14)
+            menus.topAnchor.constraint(equalTo: container.topAnchor, constant: 16),
+            menus.bottomAnchor.constraint(equalTo: container.bottomAnchor, constant: -16)
         ])
     }
 
@@ -2632,13 +2683,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func renderMenuPreview() {
         guard let container = previewMenuContainer else { return }
         container.subviews.forEach { $0.removeFromSuperview() }
-
-        container.layer?.backgroundColor = usesDarkAppearance
-            ? NSColor(white: 0.12, alpha: 0.7).cgColor
-            : NSColor(white: 0.94, alpha: 0.75).cgColor
-        container.layer?.borderColor = usesDarkAppearance
-            ? NSColor.white.withAlphaComponent(0.08).cgColor
-            : NSColor.black.withAlphaComponent(0.06).cgColor
+        container.updateAppearance(isDark: usesDarkAppearance)
         previewModePill?.layer?.backgroundColor = NSColor.controlAccentColor.withAlphaComponent(usesDarkAppearance ? 0.18 : 0.09).cgColor
 
         let isGrouped = menuDisplayMode != .flat
@@ -2652,170 +2697,106 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if menuDisplayMode == .categorized {
             renderCategorizedPreview(in: container, layout: layout, isServiceEnabled: isServiceEnabled)
         } else if !isGrouped {
-            let menuBox = simulatedMenuBox()
-            let stack = NSStackView()
-            stack.orientation = .vertical
-            stack.alignment = .width
-            stack.spacing = 2
-            stack.translatesAutoresizingMaskIntoConstraints = false
-
-            let infoItem = simulatedMenuItem(
-                icon: NSImage(systemSymbolName: "info.circle", accessibilityDescription: nil),
-                title: AppText.localized("显示简介", "Get Info"),
-                isDimmed: true
-            )
-            stack.addArrangedSubview(infoItem)
-            stack.addArrangedSubview(simulatedMenuDivider())
+            var rows: [NSView] = [
+                simulatedMenuItem(
+                    icon: NSImage(systemSymbolName: "info.circle", accessibilityDescription: nil),
+                    title: AppText.localized("显示简介", "Get Info"),
+                    isDimmed: true
+                ),
+                simulatedMenuDivider()
+            ]
 
             if enabledActions.isEmpty {
-                let emptyRow = NSView()
-                emptyRow.translatesAutoresizingMaskIntoConstraints = false
-                let emptyLabel = NSTextField(labelWithString: AppText.localized("未启用任何菜单项", "No items enabled"))
-                emptyLabel.font = .systemFont(ofSize: 11.5)
-                emptyLabel.textColor = .tertiaryLabelColor
-                emptyLabel.alignment = .center
-                emptyLabel.translatesAutoresizingMaskIntoConstraints = false
-                emptyRow.addSubview(emptyLabel)
-                NSLayoutConstraint.activate([
-                    emptyRow.heightAnchor.constraint(equalToConstant: 24),
-                    emptyLabel.centerXAnchor.constraint(equalTo: emptyRow.centerXAnchor),
-                    emptyLabel.centerYAnchor.constraint(equalTo: emptyRow.centerYAnchor)
-                ])
-                stack.addArrangedSubview(emptyRow)
+                rows.append(simulatedMenuItem(
+                    icon: nil,
+                    title: AppText.localized("未启用任何菜单项", "No items enabled"),
+                    isDimmed: true
+                ))
             } else {
                 for action in enabledActions {
-                    let img = previewMenuIcon(named: action.symbolName)
-                    let row = simulatedMenuItem(
-                        icon: img,
+                    rows.append(simulatedMenuItem(
+                        icon: previewMenuIcon(named: action.symbolName),
                         title: action.title(isEnglish: AppText.isEnglish)
-                    )
-                    stack.addArrangedSubview(row)
+                    ))
                 }
             }
 
-            stack.addArrangedSubview(simulatedMenuDivider())
-            let quickActionsItem = simulatedMenuItem(
+            rows.append(simulatedMenuDivider())
+            rows.append(simulatedMenuItem(
                 icon: NSImage(systemSymbolName: "wand.and.stars", accessibilityDescription: nil),
                 title: AppText.localized("快速操作", "Quick Actions"),
                 hasChevron: true,
                 isDimmed: true
-            )
-            stack.addArrangedSubview(quickActionsItem)
+            ))
 
-            menuBox.addSubview(stack)
+            let menuBox = categorizedPreviewBox(rows: rows, width: 220)
+            menuBox.alphaValue = isServiceEnabled ? 1.0 : 0.42
             container.addSubview(menuBox)
 
             NSLayoutConstraint.activate([
-                stack.topAnchor.constraint(equalTo: menuBox.topAnchor, constant: 5),
-                stack.bottomAnchor.constraint(equalTo: menuBox.bottomAnchor, constant: -5),
-                stack.leadingAnchor.constraint(equalTo: menuBox.leadingAnchor, constant: 5),
-                stack.trailingAnchor.constraint(equalTo: menuBox.trailingAnchor, constant: -5),
-
-                menuBox.widthAnchor.constraint(equalToConstant: 220),
                 menuBox.centerXAnchor.constraint(equalTo: container.centerXAnchor),
                 menuBox.topAnchor.constraint(equalTo: container.topAnchor, constant: 14),
                 menuBox.bottomAnchor.constraint(equalTo: container.bottomAnchor, constant: -14)
             ])
-
-            menuBox.alphaValue = isServiceEnabled ? 1.0 : 0.42
-
         } else {
-            let parentBox = simulatedMenuBox()
-            let parentStack = NSStackView()
-            parentStack.orientation = .vertical
-            parentStack.alignment = .width
-            parentStack.spacing = 2
-            parentStack.translatesAutoresizingMaskIntoConstraints = false
+            let parentRows: [NSView] = [
+                simulatedMenuItem(
+                    icon: NSImage(systemSymbolName: "info.circle", accessibilityDescription: nil),
+                    title: AppText.localized("显示简介", "Get Info"),
+                    isDimmed: true
+                ),
+                simulatedMenuDivider(),
+                simulatedMenuItem(
+                    icon: previewMenuIcon(named: "sparkles", highlighted: true),
+                    title: "MenuWish",
+                    hasChevron: true,
+                    isHighlighted: true
+                ),
+                simulatedMenuDivider(),
+                simulatedMenuItem(
+                    icon: NSImage(systemSymbolName: "wand.and.stars", accessibilityDescription: nil),
+                    title: AppText.localized("快速操作", "Quick Actions"),
+                    hasChevron: true,
+                    isDimmed: true
+                )
+            ]
 
-            let infoItem = simulatedMenuItem(
-                icon: NSImage(systemSymbolName: "info.circle", accessibilityDescription: nil),
-                title: AppText.localized("显示简介", "Get Info"),
-                isDimmed: true
-            )
-            parentStack.addArrangedSubview(infoItem)
-            parentStack.addArrangedSubview(simulatedMenuDivider())
-
-            let groupItem = simulatedMenuItem(
-                icon: previewMenuIcon(named: "sparkles"),
-                title: "MenuWish",
-                hasChevron: true,
-                isHighlighted: true
-            )
-            parentStack.addArrangedSubview(groupItem)
-            parentStack.addArrangedSubview(simulatedMenuDivider())
-
-            let quickActionsItem = simulatedMenuItem(
-                icon: NSImage(systemSymbolName: "wand.and.stars", accessibilityDescription: nil),
-                title: AppText.localized("快速操作", "Quick Actions"),
-                hasChevron: true,
-                isDimmed: true
-            )
-            parentStack.addArrangedSubview(quickActionsItem)
-
-            parentBox.addSubview(parentStack)
-
-            let subBox = simulatedMenuBox()
-            let subStack = NSStackView()
-            subStack.orientation = .vertical
-            subStack.alignment = .width
-            subStack.spacing = 2
-            subStack.translatesAutoresizingMaskIntoConstraints = false
-
+            let subRows: [NSView]
             if enabledActions.isEmpty {
-                let emptyRow = NSView()
-                emptyRow.translatesAutoresizingMaskIntoConstraints = false
-                let emptyLabel = NSTextField(labelWithString: AppText.localized("未启用任何菜单项", "No items enabled"))
-                emptyLabel.font = .systemFont(ofSize: 11.5)
-                emptyLabel.textColor = .tertiaryLabelColor
-                emptyLabel.alignment = .center
-                emptyLabel.translatesAutoresizingMaskIntoConstraints = false
-                emptyRow.addSubview(emptyLabel)
-                NSLayoutConstraint.activate([
-                    emptyRow.heightAnchor.constraint(equalToConstant: 24),
-                    emptyLabel.centerXAnchor.constraint(equalTo: emptyRow.centerXAnchor),
-                    emptyLabel.centerYAnchor.constraint(equalTo: emptyRow.centerYAnchor)
-                ])
-                subStack.addArrangedSubview(emptyRow)
+                subRows = [simulatedMenuItem(
+                    icon: nil,
+                    title: AppText.localized("未启用任何菜单项", "No items enabled"),
+                    isDimmed: true
+                )]
             } else {
-                for action in enabledActions {
-                    let img = previewMenuIcon(named: action.symbolName)
-                    let row = simulatedMenuItem(
-                        icon: img,
+                subRows = enabledActions.map { action in
+                    simulatedMenuItem(
+                        icon: previewMenuIcon(named: action.symbolName),
                         title: action.title(isEnglish: AppText.isEnglish)
                     )
-                    subStack.addArrangedSubview(row)
                 }
             }
 
-            subBox.addSubview(subStack)
-
-            let groupHStack = NSStackView(views: [parentBox, subBox])
-            groupHStack.orientation = .horizontal
-            groupHStack.alignment = .top
-            groupHStack.spacing = 4
-            groupHStack.translatesAutoresizingMaskIntoConstraints = false
-            container.addSubview(groupHStack)
+            let parentHeight = previewBoxHeight(for: parentRows)
+            let subHeight = previewBoxHeight(for: subRows)
+            let parentBox = categorizedPreviewBox(rows: parentRows, width: 146)
+            let subBox = categorizedPreviewBox(rows: subRows, width: 196)
+            // Align submenu's first item with the highlighted "MenuWish >" row (33pt from parentBox top).
+            let menus = alignedSubmenuPreview(
+                parentBox: parentBox,
+                parentHeight: parentHeight,
+                subBox: subBox,
+                subHeight: subHeight,
+                submenuOffsetY: 33,
+                isServiceEnabled: isServiceEnabled
+            )
+            container.addSubview(menus)
 
             NSLayoutConstraint.activate([
-                parentStack.topAnchor.constraint(equalTo: parentBox.topAnchor, constant: 5),
-                parentStack.bottomAnchor.constraint(equalTo: parentBox.bottomAnchor, constant: -5),
-                parentStack.leadingAnchor.constraint(equalTo: parentBox.leadingAnchor, constant: 5),
-                parentStack.trailingAnchor.constraint(equalTo: parentBox.trailingAnchor, constant: -5),
-                parentBox.widthAnchor.constraint(equalToConstant: 140),
-
-                subStack.topAnchor.constraint(equalTo: subBox.topAnchor, constant: 5),
-                subStack.bottomAnchor.constraint(equalTo: subBox.bottomAnchor, constant: -5),
-                subStack.leadingAnchor.constraint(equalTo: subBox.leadingAnchor, constant: 5),
-                subStack.trailingAnchor.constraint(equalTo: subBox.trailingAnchor, constant: -5),
-                subBox.widthAnchor.constraint(equalToConstant: 190),
-
-                groupHStack.centerXAnchor.constraint(equalTo: container.centerXAnchor),
-                groupHStack.topAnchor.constraint(equalTo: container.topAnchor, constant: 14),
-                groupHStack.bottomAnchor.constraint(equalTo: container.bottomAnchor, constant: -14)
+                menus.centerXAnchor.constraint(equalTo: container.centerXAnchor),
+                menus.topAnchor.constraint(equalTo: container.topAnchor, constant: 16),
+                menus.bottomAnchor.constraint(equalTo: container.bottomAnchor, constant: -16)
             ])
-
-            parentBox.alphaValue = isServiceEnabled ? 1.0 : 0.42
-            subBox.alphaValue = isServiceEnabled ? 1.0 : 0.42
         }
 
         if !isServiceEnabled {
@@ -2831,7 +2812,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 ? NSColor.white.withAlphaComponent(0.15).cgColor
                 : NSColor.black.withAlphaComponent(0.12).cgColor
 
-            let statusLabel = NSTextField(labelWithString: AppText.localized("右键菜单服务已暂停", "Context Menu Service Paused"))
+            let statusLabel = NSTextField(labelWithString: AppText.localized("MenuWish 服务已暂停", "MenuWish Service Paused"))
             statusLabel.font = .systemFont(ofSize: 11, weight: .medium)
             statusLabel.textColor = .secondaryLabelColor
             statusLabel.translatesAutoresizingMaskIntoConstraints = false
@@ -2882,21 +2863,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return button
     }
 
-    private func secondaryButton(title: String, symbol: String, action: Selector) -> NSButton {
-        let button = NSButton(title: title, target: self, action: action)
-        button.translatesAutoresizingMaskIntoConstraints = false
-        button.bezelStyle = .rounded
-        button.controlSize = .regular
-        button.image = NSImage(systemSymbolName: symbol, accessibilityDescription: title)
-        button.imagePosition = .imageLeading
-        return button
-    }
-
     @objc private func languageSelectionChanged(_ sender: NSPopUpButton) {
         updateStringPreference(from: sender)
         configureApplicationMenu()
         configureStatusItem()
-        refreshLocalizedInterface()
+        refreshUsageMilestonesUI()
+        reloadPreservingScroll()
     }
 
     @objc private func displayLocationSelectionChanged(_ sender: NSPopUpButton) {
@@ -2907,7 +2879,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @objc private func appearanceSelectionChanged(_ sender: NSPopUpButton) {
         updateStringPreference(from: sender)
         applyAppearancePreference()
-        refreshVisibleAppearance()
     }
 
     private func updateStringPreference(from sender: NSPopUpButton) {
@@ -2936,75 +2907,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         NSApp.appearance = appearance
         window?.appearance = appearance
-    }
-
-    private func refreshLocalizedInterface() {
-        window?.title = "MenuWish"
-        sidebarBrandLabel?.stringValue = "MenuWish"
-
-        for (tab, button) in sidebarButtons {
-            for subview in button.subviews {
-                if let label = subview as? NSTextField {
-                    label.stringValue = sidebarTitle(for: tab)
-                }
-            }
-        }
-
-        refreshVisibleLocalizedContent()
+        updateWindowController?.applyAppearance(appearance)
     }
 
     private func reloadCurrentTab() {
         selectSidebarTab(currentTab)
-    }
-
-    private func refreshVisibleLocalizedContent() {
-        if currentTab == .actions { reloadCurrentTab(); return }
-        sectionTitleLabels["section.status"]?.stringValue = AppText.localized("服务与状态", "Service & Status")
-        sectionTitleLabels["section.preferences"]?.stringValue = AppText.localized("偏好", "Preferences")
-        sectionTitleLabels["section.about"]?.stringValue = AppText.localized("关于", "About")
-        sectionTitleLabels["section.menuItems"]?.stringValue = AppText.localized("在访达右键菜单中显示以下项目", "Show Items in Finder Context Menu")
-
-        localizedButtons["authorization"]?.title = AppText.localized("授权", "Authorize")
-        refreshUpdateControls()
-        localizedButtons["github"]?.title = AppText.localized("前往", "Visit")
-
-        rowTitleLabels[MenuWishPreferences.isMenuEnabled]?.stringValue = AppText.localized("右键菜单服务", "Context Menu Service")
-        rowTitleLabels[MenuWishPreferences.languageMode]?.stringValue = AppText.localized("语言", "Language")
-        rowDetailLabels[MenuWishPreferences.languageMode]?.stringValue = AppText.localized("选择 App 和 Finder 菜单显示语言", "Choose the app and Finder menu language")
-        rowTitleLabels[MenuWishPreferences.appearanceMode]?.stringValue = AppText.localized("外观", "Appearance")
-        rowDetailLabels[MenuWishPreferences.appearanceMode]?.stringValue = AppText.localized("选择浅色、深色或跟随系统", "Choose light, dark, or system appearance")
-        rowTitleLabels["version"]?.stringValue = AppText.localized("当前版本", "Current Version")
-        rowTitleLabels[AppDisplayLocation.preferenceKey]?.stringValue = AppText.localized("应用入口", "App Access")
-        rowDetailLabels[AppDisplayLocation.preferenceKey]?.stringValue = AppText.localized("选择显示位置；隐藏后可通过聚焦搜索打开", "Choose where to show MenuWish; reopen via Spotlight when hidden")
-        updatePopup(AppDisplayLocation.preferenceKey, items: displayLocationItems)
-
-        updatePopup(
-            MenuWishPreferences.languageMode,
-            items: [
-                (MenuWishPreferences.systemValue, AppText.localized("跟随系统", "System")),
-                (MenuWishPreferences.chineseValue, "简体中文"),
-                (MenuWishPreferences.englishValue, "English")
-            ]
-        )
-        updatePopup(
-            MenuWishPreferences.appearanceMode,
-            items: [
-                (MenuWishPreferences.systemValue, AppText.localized("跟随系统", "System")),
-                (MenuWishPreferences.lightValue, AppText.localized("浅色", "Light")),
-                (MenuWishPreferences.darkValue, AppText.localized("深色", "Dark"))
-            ]
-        )
-
-        for kind in NewFileKind.allCases {
-            rowTitleLabels[kind.preferenceKey]?.stringValue = kind.title(isEnglish: AppText.isEnglish)
-            rowDetailLabels[kind.preferenceKey]?.stringValue = kind.detail(isEnglish: AppText.isEnglish)
-        }
-        rowTitleLabels[MenuWishPreferences.isTerminalEnabled]?.stringValue = AppText.localized("进入终端", "Open Terminal")
-        rowDetailLabels[MenuWishPreferences.isTerminalEnabled]?.stringValue = AppText.localized("从当前位置打开 Terminal", "Open Terminal at this location")
-        rowTitleLabels[MenuWishPreferences.isCopyPathEnabled]?.stringValue = AppText.localized("拷贝路径", "Copy Path")
-        rowDetailLabels[MenuWishPreferences.isCopyPathEnabled]?.stringValue = AppText.localized("复制所选项目或当前文件夹路径", "Copy selected paths or current folder")
-
-        applyAuthorizationStatus(finderExtensionEnabled)
     }
 
     private func updatePopup(_ key: String, items: [(value: String, title: String)]) {
@@ -3043,11 +2950,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
 
             refreshSidebarSelectionAppearance()
-            versionBadge?.layer?.backgroundColor = versionBadgeBackgroundColor.cgColor
-            versionBadge?.layer?.borderColor = versionBadgeBorderColor.cgColor
-            versionBadgeLabel?.textColor = .controlAccentColor
-            applyAuthorizationStatus(finderExtensionEnabled)
-            renderMenuPreview()
+            styleSidebarMetaButton()
+            stylePostUpdateBanner()
+            switch currentTab {
+            case .general:
+                versionBadge?.layer?.backgroundColor = versionBadgeBackgroundColor.cgColor
+                versionBadge?.layer?.borderColor = versionBadgeBorderColor.cgColor
+                versionBadgeLabel?.textColor = .controlAccentColor
+                applyAuthorizationStatus(finderExtensionEnabled)
+            case .actions:
+                renderMenuPreview()
+                renderSheetList()
+            case .milestones:
+                iconVariantCells.forEach(styleIconVariantCell)
+                usageHeatmap?.needsDisplay = true
+            }
         }
     }
 
@@ -3081,63 +2998,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         refreshPreferenceControls()
     }
 
-    @objc private func actionRowClicked(_ sender: Any) {
-        guard finderExtensionEnabled && preferenceValue(for: MenuWishPreferences.isMenuEnabled) else {
-            return
-        }
-        let key: String?
-        if let row = sender as? NSView, let id = row.identifier?.rawValue {
-            key = id
-        } else if let btn = sender as? NSButton, let id = btn.identifier?.rawValue {
-            key = id
-        } else {
-            key = nil
-        }
-        guard let actionKey = key else { return }
-
-        let newEnabled = !preferenceValue(for: actionKey)
-        preferences.set(newEnabled, forKey: actionKey)
-        preferences.synchronize()
-        MenuWishPreferences.mirrorValues(from: preferences)
-        refreshPreferenceControls()
-    }
-
-    @objc private func preferenceCheckboxChanged(_ sender: NSButton) {
-        guard finderExtensionEnabled && preferenceValue(for: MenuWishPreferences.isMenuEnabled) else {
-            if let key = sender.identifier?.rawValue {
-                sender.state = preferenceValue(for: key) ? .on : .off
-            }
-            return
-        }
-        guard let key = sender.identifier?.rawValue else { return }
-
-        let isEnabled = sender.state == .on
-        preferences.set(isEnabled, forKey: key)
-        preferences.synchronize()
-        MenuWishPreferences.mirrorValues(from: preferences)
-        refreshPreferenceControls()
-    }
-
-    private func updateActionRowAppearance(key: String, isEnabled: Bool, isServiceEnabled: Bool) {
-        guard let row = preferenceRows[key] else { return }
-        if let clickable = row as? ClickableRowView {
-            clickable.isEnabled = isServiceEnabled
-        }
-        if !isServiceEnabled {
-            row.alphaValue = 0.46
-            return
-        }
-        row.alphaValue = 1.0
-        let tile = preferenceIconTiles[key]
-        let titleLabel = rowTitleLabels[key]
-        let detailLabel = rowDetailLabels[key]
-
-        tile?.alphaValue = isEnabled ? 1.0 : 0.45
-        titleLabel?.textColor = isEnabled ? .labelColor : .secondaryLabelColor
-        detailLabel?.textColor = isEnabled ? .secondaryLabelColor : .tertiaryLabelColor
-    }
-
     private func refreshPreferenceControls() {
+        autoUpdateSwitch?.state = preferenceValue(for: MenuWishPreferences.isAutoUpdateCheckEnabled) ? .on : .off
         let menuEnabled = preferenceValue(for: MenuWishPreferences.isMenuEnabled)
         let isGrouped = menuDisplayMode != .flat
 
@@ -3145,7 +3007,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         layoutSegmentControl?.isEnabled = finderExtensionEnabled && menuEnabled
         reorderActionsButton?.isEnabled = finderExtensionEnabled && menuEnabled
 
-        guard !preferenceSwitches.isEmpty || !preferenceCheckboxes.isEmpty else {
+        guard !preferenceSwitches.isEmpty else {
             return
         }
 
@@ -3155,16 +3017,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 toggle.state = .off
                 toggle.isEnabled = false
             }
-            preferenceCheckboxes.values.forEach { checkbox in
-                checkbox.state = .off
-                checkbox.isEnabled = false
-            }
-            preferenceRows.values.forEach { row in
-                row.alphaValue = 0.46
-                if let clickable = row as? ClickableRowView {
-                    clickable.isEnabled = false
-                }
-            }
+            preferenceRows.values.forEach { $0.alphaValue = 0.46 }
             statusDetailLabels[MenuWishPreferences.isMenuEnabled]?.stringValue = AppText.localized("请先启用上方的 Finder 扩展授权", "Please enable Finder Extension permission above first")
             statusDetailLabels[MenuWishPreferences.isGroupedMenuEnabled]?.stringValue = AppText.localized("授权后可设置", "Available after permission")
             updateMenuPowerAppearance(isEnabled: false)
@@ -3174,13 +3027,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         for (key, toggle) in preferenceSwitches {
             toggle.state = preferenceValue(for: key) ? .on : .off
             toggle.isEnabled = true
-        }
-
-        for (key, checkbox) in preferenceCheckboxes {
-            let isItemEnabled = preferenceValue(for: key)
-            checkbox.state = isItemEnabled ? .on : .off
-            checkbox.isEnabled = menuEnabled
-            updateActionRowAppearance(key: key, isEnabled: isItemEnabled, isServiceEnabled: menuEnabled)
         }
 
         statusDetailLabels[MenuWishPreferences.isMenuEnabled]?.stringValue = menuEnabled
@@ -3194,9 +3040,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         dependentPreferenceKeys.forEach { key in
             preferenceSwitches[key]?.isEnabled = menuEnabled
-            if preferenceCheckboxes[key] == nil {
-                preferenceRows[key]?.alphaValue = menuEnabled ? 1 : 0.48
-            }
+            preferenceRows[key]?.alphaValue = menuEnabled ? 1 : 0.48
         }
 
         preferenceRows[MenuWishPreferences.isMenuEnabled]?.alphaValue = 1
@@ -3205,9 +3049,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func updateMenuPowerAppearance(isEnabled: Bool) {
         let color: NSColor = isEnabled ? .systemGreen : .systemRed
-        preferenceIconViews[MenuWishPreferences.isMenuEnabled]?.contentTintColor = color
+        menuPowerIcon?.contentTintColor = color
 
-        let tile = preferenceIconTiles[MenuWishPreferences.isMenuEnabled]
+        let tile = menuPowerTile
         tile?.layer?.backgroundColor = tintBackgroundColor(for: color).cgColor
         tile?.layer?.shadowColor = color.cgColor
         tile?.layer?.shadowOffset = .zero
@@ -3415,150 +3259,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func refreshUpdateControls() {
         updateCheckButton?.isEnabled = !isCheckingForUpdates
         updateCheckButton?.title = isCheckingForUpdates
-            ? AppText.localized("检查中…", "Checking…") : AppText.localized("检查", "Check")
+            ? AppText.localized("检查中…", "Checking…") : AppText.localized("检查更新", "Check")
         updateStatusLabel?.stringValue = isCheckingForUpdates
             ? AppText.localized("正在检查 GitHub Releases…", "Checking GitHub Releases…")
-            : AppText.localized("可检查最新版本与发布日志", "Check latest version and release notes")
+            : AppText.localized("可检查最新版本并自动安装更新", "Check for updates and install automatically")
     }
 
     @objc private func checkForUpdates() {
-        if let updateDownloadWindow {
-            updateDownloadWindow.showWindow(nil)
-            updateDownloadWindow.window?.makeKeyAndOrderFront(nil)
+        if let updateWindowController {
+            updateWindowController.bringToFront()
             return
         }
-        if let releaseAlert {
-            releaseAlert.window.makeKeyAndOrderFront(nil)
-            return
-        }
-        guard !isCheckingForUpdates else { return }
-        isCheckingForUpdates = true
-        refreshUpdateControls()
-        performUpdateCheck()
-    }
-
-    private func performUpdateCheck(useWebFallback: Bool = false) {
-        let url = useWebFallback ? repositoryURL.appendingPathComponent("releases/latest") : latestReleaseAPIURL
-        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 20)
-        if useWebFallback { request.httpMethod = "HEAD" }
-        request.setValue("MenuWish/\(currentVersionString)", forHTTPHeaderField: "User-Agent")
-        if !useWebFallback { request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept") }
-        URLSession.shared.dataTask(with: request) { [weak self] data, response, error in
-            DispatchQueue.main.async {
-                guard let self else { return }
-                if !useWebFallback, let response = response as? HTTPURLResponse,
-                   [403, 429].contains(response.statusCode) {
-                    self.performUpdateCheck(useWebFallback: true)
-                    return
-                }
-                if let error {
-                    self.showUpdateFailure(error.localizedDescription)
-                    return
-                }
-                guard let response = response as? HTTPURLResponse else {
-                    self.showUpdateFailure(AppText.localized("无法连接 GitHub。", "Unable to connect to GitHub."))
-                    return
-                }
-                do {
-                    let result = try useWebFallback
-                        ? UpdateChecker.resultFromRedirect(url: response.url, statusCode: response.statusCode, currentVersion: self.currentVersionString)
-                        : UpdateChecker.result(data: data ?? Data(), statusCode: response.statusCode, currentVersion: self.currentVersionString)
-                    if useWebFallback {
-                        self.fetchFallbackReleaseNotes(result)
-                    } else {
-                        self.finishUpdateCheck(result)
-                    }
-                } catch UpdateCheckError.httpStatus(let code) {
-                    let message = [403, 429].contains(code)
-                        ? AppText.localized("GitHub 暂时限制了请求，请稍后再试。", "GitHub is limiting requests. Please try again later.")
-                        : AppText.localized("GitHub 返回 \(code)，请稍后再试。", "GitHub returned \(code). Please try again later.")
-                    self.showUpdateFailure(message)
-                } catch {
-                    self.showUpdateFailure(AppText.localized("无法读取有效的版本信息，请稍后再试。", "Unable to read valid release information. Please try again later."))
-                }
+        let controller = UpdateWindowController(
+            currentVersion: currentVersionString,
+            appIcon: activeApplicationIconImage(),
+            isEnglish: AppText.isEnglish,
+            onCheckStateChanged: { [weak self] isChecking in
+                self?.isCheckingForUpdates = isChecking
+                self?.refreshUpdateControls()
+            },
+            onClose: { [weak self] in
+                self?.updateWindowController = nil
+                self?.isCheckingForUpdates = false
+                self?.refreshUpdateControls()
             }
-        }.resume()
-    }
-
-    private func fetchFallbackReleaseNotes(_ result: UpdateCheckResult) {
-        let release: ReleaseDetails
-        let updateAvailable: Bool
-        switch result {
-        case let .available(details): release = details; updateAvailable = true
-        case let .upToDate(details): release = details; updateAvailable = false
-        case .noRelease: finishUpdateCheck(result); return
-        }
-        let request = URLRequest(url: repositoryURL.appendingPathComponent("releases.atom"),
-            cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 10)
-        URLSession.shared.dataTask(with: request) { [weak self] data, response, error in
-            let notes = error == nil && (response as? HTTPURLResponse)?.statusCode == 200
-                ? data.flatMap { UpdateChecker.notesFromFeed(data: $0, releasePage: release.page) } : nil
-            let details = ReleaseDetails(version: release.version, page: release.page, notes: notes)
-            DispatchQueue.main.async {
-                self?.finishUpdateCheck(updateAvailable ? .available(details) : .upToDate(details))
-            }
-        }.resume()
-    }
-
-    private func finishUpdateCheck(_ result: UpdateCheckResult) {
-        isCheckingForUpdates = false
-        refreshUpdateControls()
-        switch result {
-        case let .available(release): showReleaseAlert(release, updateAvailable: true)
-        case let .upToDate(release): showReleaseAlert(release, updateAvailable: false)
-        case .noRelease:
-            showNativeAlert(title: AppText.localized("暂无可用更新", "No Release Available"),
-                message: AppText.localized("GitHub 上尚无可用的正式发布版本，请稍后再试。", "No stable release is available on GitHub yet. Please try again later."))
-        }
-    }
-
-    private func showUpdateFailure(_ message: String) {
-        isCheckingForUpdates = false
-        refreshUpdateControls()
-        showNativeAlert(title: AppText.localized("检查更新失败", "Unable to Check for Updates"), message: message, style: .warning)
-    }
-
-    private func showReleaseAlert(_ release: ReleaseDetails, updateAvailable: Bool) {
-        let alert = NSAlert()
-        alert.messageText = updateAvailable
-            ? AppText.localized("发现新版本", "A New Version Is Available")
-            : AppText.localized("已是最新版本", "You're Up to Date")
-        alert.informativeText = AppText.localized(
-            "当前版本：\(currentVersionString)\n最新正式版本：\(release.version)",
-            "Current version: \(currentVersionString)\nLatest stable release: \(release.version)")
-        alert.accessoryView = ReleaseNotesView(
-            release: release, isEnglish: AppText.isEnglish)
-        if updateAvailable {
-            alert.addButton(withTitle: release.installer == nil
-                ? AppText.localized("前往下载", "Open Download Page")
-                : AppText.localized("下载更新", "Download Update"))
-            alert.addButton(withTitle: AppText.localized("稍后", "Later"))
-        } else {
-            alert.addButton(withTitle: AppText.localized("好", "OK"))
-            alert.addButton(withTitle: AppText.localized("发布页面", "Release Page"))
-        }
-        NSApp.activate(ignoringOtherApps: true)
-        releaseAlert = alert
-        let completion: (NSApplication.ModalResponse) -> Void = { [weak self] result in
-            self?.releaseAlert = nil
-            if updateAvailable && result == .alertFirstButtonReturn {
-                if let installer = release.installer, let self {
-                    let controller = UpdateDownloadWindow(release: release, installer: installer,
-                        isEnglish: AppText.isEnglish) { [weak self] in self?.updateDownloadWindow = nil }
-                    self.updateDownloadWindow = controller
-                    controller.start()
-                } else {
-                    NSWorkspace.shared.open(release.page)
-                }
-            } else if !updateAvailable && result == .alertSecondButtonReturn {
-                NSWorkspace.shared.open(release.page)
-            }
-        }
-        if let window, window.isVisible {
-            alert.beginSheetModal(for: window, completionHandler: completion)
-        } else {
-            completion(alert.runModal())
-        }
+        )
+        updateWindowController = controller
+        controller.presentAndStartCheck()
     }
 
     private func showNativeAlert(title: String, message: String, style: NSAlert.Style = .informational) {
@@ -3572,8 +3299,401 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         alert.runModal()
     }
 
+    private var canUseUserNotifications: Bool {
+        Bundle.main.bundleURL.pathExtension == "app" && Bundle.main.bundleIdentifier != nil
+    }
+
+    @objc private func autoUpdateCheckToggled(_ sender: NSSwitch) {
+        let enabled = sender.state == .on
+        preferences.set(enabled, forKey: MenuWishPreferences.isAutoUpdateCheckEnabled)
+        preferences.synchronize()
+        MenuWishPreferences.mirrorValues(from: preferences)
+
+        if enabled {
+            requestNotificationAuthorizationIfNeeded()
+            configureAutoUpdateScheduler()
+            performBackgroundUpdateCheck(force: false)
+        } else {
+            autoUpdateCheckTimer?.invalidate()
+            autoUpdateCheckTimer = nil
+            backgroundUpdateCheckTask?.cancel()
+            backgroundUpdateCheckTask = nil
+        }
+    }
+
+    private func configureAutoUpdateScheduler() {
+        autoUpdateCheckTimer?.invalidate()
+        autoUpdateCheckTimer = nil
+
+        guard preferenceValue(for: MenuWishPreferences.isAutoUpdateCheckEnabled) else { return }
+
+        DispatchQueue.main.asyncAfter(deadline: .now() + 6.0) { [weak self] in
+            self?.performBackgroundUpdateCheck(force: false)
+        }
+
+        let timer = Timer(timeInterval: 12 * 3600, repeats: true) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.performBackgroundUpdateCheck(force: false)
+            }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        autoUpdateCheckTimer = timer
+    }
+
+    private func requestNotificationAuthorizationIfNeeded() {
+        guard canUseUserNotifications else { return }
+        Task { @MainActor in
+            _ = try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound])
+        }
+    }
+
+    private func performBackgroundUpdateCheck(force: Bool) {
+        guard preferenceValue(for: MenuWishPreferences.isAutoUpdateCheckEnabled),
+              updateWindowController == nil,
+              backgroundUpdateCheckTask == nil else {
+            return
+        }
+        guard force || usageMilestones.shouldPerformAutoUpdateCheck() else { return }
+
+        let version = currentVersionString
+        backgroundUpdateCheckTask = Task { [weak self] in
+            guard let self else { return }
+            defer { self.backgroundUpdateCheckTask = nil }
+            do {
+                let result = try await UpdateChecker.checkLatestRelease(currentVersion: version)
+                guard !Task.isCancelled else { return }
+                self.usageMilestones.recordAutoUpdateCheck()
+                if case let .available(release) = result,
+                   self.usageMilestones.shouldNotifyUpdate(version: release.displayVersion) {
+                    self.postUpdateAvailableNotification(for: release)
+                }
+            } catch {
+                // Silent failure for background update checks.
+            }
+        }
+    }
+
+    private func postUpdateAvailableNotification(for release: ReleaseDetails) {
+        guard canUseUserNotifications else { return }
+        let targetVersion = release.displayVersion
+        let current = currentVersionString
+        let title = AppText.localized(
+            "发现新版本 MenuWish \(targetVersion)",
+            "MenuWish \(targetVersion) Is Available"
+        )
+        let body = AppText.localized(
+            "当前版本为 \(current)，点击查看更新日志并自动安装。",
+            "You have \(current). Click to view release notes and install."
+        )
+        Task { @MainActor [weak self] in
+            let center = UNUserNotificationCenter.current()
+            guard (try? await center.requestAuthorization(options: [.alert, .sound])) == true else { return }
+            let content = UNMutableNotificationContent()
+            content.title = title
+            content.body = body
+            content.sound = .default
+            content.userInfo = ["action": "open-update"]
+
+            let request = UNNotificationRequest(
+                identifier: "com.codex.MenuWish.update.\(targetVersion)",
+                content: content,
+                trigger: nil
+            )
+            do {
+                try await center.add(request)
+                self?.usageMilestones.recordNotifiedUpdate(version: targetVersion)
+            } catch {
+                // Ignore notification delivery errors silently.
+            }
+        }
+    }
+
+    nonisolated func userNotificationCenter(
+        _ center: UNUserNotificationCenter,
+        willPresent notification: UNNotification,
+        withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void
+    ) {
+        completionHandler([.banner, .sound])
+    }
+
+    nonisolated func userNotificationCenter(
+        _ center: UNUserNotificationCenter,
+        didReceive response: UNNotificationResponse,
+        withCompletionHandler completionHandler: @escaping () -> Void
+    ) {
+        let action = response.notification.request.content.userInfo["action"] as? String
+        if action == "open-update" {
+            Task { @MainActor [weak self] in
+                self?.checkForUpdates()
+            }
+        }
+        completionHandler()
+    }
+
     @objc private func openGitHubProfile() {
         NSWorkspace.shared.open(repositoryURL)
+    }
+
+    @objc private func openWishPage() {
+        NSWorkspace.shared.open(repositoryURL.appendingPathComponent("issues"))
+    }
+
+    @objc private func openGitHubFromBanner() {
+        dismissPostUpdateBanner()
+        NSWorkspace.shared.open(repositoryURL)
+    }
+
+    @objc private func dismissPostUpdateBanner() {
+        usageMilestones.dismissPostUpdateBanner(for: currentVersionString)
+        guard let banner = postUpdateBanner, !banner.isHidden else { return }
+        NSAnimationContext.runAnimationGroup({ context in
+            context.duration = 0.18
+            banner.animator().alphaValue = 0
+        }, completionHandler: { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.postUpdateBanner?.isHidden = true
+                self.postUpdateBanner?.alphaValue = 1
+            }
+        })
+    }
+
+    private func postUpdateWelcomeBanner() -> NSView {
+        let banner = NSView()
+        banner.translatesAutoresizingMaskIntoConstraints = false
+        banner.wantsLayer = true
+        banner.layer?.cornerRadius = 14
+        banner.layer?.cornerCurve = .continuous
+        banner.layer?.borderWidth = 1
+
+        let accent = brandIconGreen
+        let iconTile = NSView()
+        iconTile.translatesAutoresizingMaskIntoConstraints = false
+        iconTile.wantsLayer = true
+        iconTile.layer?.cornerRadius = 10
+        iconTile.layer?.cornerCurve = .continuous
+        iconTile.layer?.backgroundColor = tintBackgroundColor(for: accent).cgColor
+        registerIconTile(iconTile, color: accent)
+
+        let icon = NSImageView()
+        icon.image = MenuWishAssets.image(named: "sparkles", size: NSSize(width: 20, height: 20), tint: accent)
+            ?? NSImage(systemSymbolName: "sparkles", accessibilityDescription: nil)
+        icon.contentTintColor = accent
+        icon.translatesAutoresizingMaskIntoConstraints = false
+        iconTile.addSubview(icon)
+
+        let titleLabel = NSTextField(labelWithString: AppText.localized(
+            "已升级到 MenuWish v\(currentVersionString)",
+            "Updated to MenuWish v\(currentVersionString)"
+        ))
+        titleLabel.font = .systemFont(ofSize: 13, weight: .semibold)
+        titleLabel.textColor = .labelColor
+        titleLabel.lineBreakMode = .byTruncatingTail
+        titleLabel.translatesAutoresizingMaskIntoConstraints = false
+
+        let detailLabel = NSTextField(labelWithString: AppText.localized(
+            "喜欢这次更新的话，欢迎去 GitHub 点颗 Star 鼓励一下 ✨",
+            "Enjoying this update? A GitHub Star means a lot ✨"
+        ))
+        detailLabel.font = .systemFont(ofSize: 11.5)
+        detailLabel.textColor = .secondaryLabelColor
+        detailLabel.lineBreakMode = .byTruncatingTail
+        detailLabel.translatesAutoresizingMaskIntoConstraints = false
+
+        let starButton = NSButton(
+            title: AppText.localized("点个 Star", "Star"),
+            target: self,
+            action: #selector(openGitHubFromBanner)
+        )
+        starButton.bezelStyle = .rounded
+        starButton.controlSize = .regular
+        starButton.translatesAutoresizingMaskIntoConstraints = false
+
+        let dismissButton = NSButton(title: "", target: self, action: #selector(dismissPostUpdateBanner))
+        dismissButton.isBordered = false
+        dismissButton.image = NSImage(systemSymbolName: "xmark", accessibilityDescription: AppText.localized("关闭", "Dismiss"))
+        dismissButton.symbolConfiguration = .init(pointSize: 11, weight: .semibold)
+        dismissButton.contentTintColor = .secondaryLabelColor
+        dismissButton.toolTip = AppText.localized("关闭", "Dismiss")
+        dismissButton.translatesAutoresizingMaskIntoConstraints = false
+
+        banner.addSubview(iconTile)
+        banner.addSubview(titleLabel)
+        banner.addSubview(detailLabel)
+        banner.addSubview(starButton)
+        banner.addSubview(dismissButton)
+
+        NSLayoutConstraint.activate([
+            banner.widthAnchor.constraint(equalToConstant: contentWidth),
+            banner.heightAnchor.constraint(equalToConstant: 64),
+
+            iconTile.leadingAnchor.constraint(equalTo: banner.leadingAnchor, constant: 16),
+            iconTile.centerYAnchor.constraint(equalTo: banner.centerYAnchor),
+            iconTile.widthAnchor.constraint(equalToConstant: 36),
+            iconTile.heightAnchor.constraint(equalToConstant: 36),
+            icon.centerXAnchor.constraint(equalTo: iconTile.centerXAnchor),
+            icon.centerYAnchor.constraint(equalTo: iconTile.centerYAnchor),
+            icon.widthAnchor.constraint(equalToConstant: 20),
+            icon.heightAnchor.constraint(equalToConstant: 20),
+
+            titleLabel.leadingAnchor.constraint(equalTo: iconTile.trailingAnchor, constant: 14),
+            titleLabel.trailingAnchor.constraint(lessThanOrEqualTo: starButton.leadingAnchor, constant: -10),
+            titleLabel.topAnchor.constraint(equalTo: banner.topAnchor, constant: 14),
+
+            detailLabel.leadingAnchor.constraint(equalTo: titleLabel.leadingAnchor),
+            detailLabel.trailingAnchor.constraint(lessThanOrEqualTo: starButton.leadingAnchor, constant: -10),
+            detailLabel.topAnchor.constraint(equalTo: titleLabel.bottomAnchor, constant: 4),
+
+            dismissButton.trailingAnchor.constraint(equalTo: banner.trailingAnchor, constant: -12),
+            dismissButton.centerYAnchor.constraint(equalTo: banner.centerYAnchor),
+            dismissButton.widthAnchor.constraint(equalToConstant: 22),
+            dismissButton.heightAnchor.constraint(equalToConstant: 22),
+
+            starButton.trailingAnchor.constraint(equalTo: dismissButton.leadingAnchor, constant: -6),
+            starButton.centerYAnchor.constraint(equalTo: banner.centerYAnchor),
+            starButton.heightAnchor.constraint(equalToConstant: 28),
+            starButton.widthAnchor.constraint(greaterThanOrEqualToConstant: 66)
+        ])
+
+        postUpdateBanner = banner
+        stylePostUpdateBanner()
+        return banner
+    }
+
+    private func stylePostUpdateBanner() {
+        guard let banner = postUpdateBanner else { return }
+        banner.layer?.backgroundColor = brandIconGreen
+            .withAlphaComponent(usesDarkAppearance ? 0.14 : 0.075).cgColor
+        banner.layer?.borderColor = brandIconGreen
+            .withAlphaComponent(usesDarkAppearance ? 0.32 : 0.22).cgColor
+    }
+
+    private func styleSidebarMetaButton() {
+        guard let button = sidebarMetaButton else { return }
+        let color: NSColor = isSidebarEasterEggActive ? brandIconGreen : .secondaryLabelColor
+        let font: NSFont = isSidebarEasterEggActive
+            ? .systemFont(ofSize: 11.5, weight: .medium)
+            : .monospacedDigitSystemFont(ofSize: 11.5, weight: .regular)
+        let title = button.title
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.alignment = .center
+        button.attributedTitle = NSAttributedString(
+            string: title,
+            attributes: [
+                .font: font,
+                .foregroundColor: color,
+                .paragraphStyle: paragraph
+            ]
+        )
+    }
+
+    @objc private func dayChanged(_ notification: Notification) {
+        if currentTab == .milestones { refreshUsageMilestonesUI() }
+    }
+
+    private func refreshUsageMilestonesUI() {
+        let updatedCount = usageMilestones.syncExtensionUsage()
+        let isEnglish = AppText.isEnglish
+        if let button = sidebarMetaButton {
+            if isSidebarEasterEggActive {
+                button.title = AppText.localized("去许愿 →", "Make a Wish →")
+                (button.cell as? NSButtonCell)?.highlightsBy = .contentsCellMask
+            } else {
+                button.title = "v\(currentVersionString)"
+                (button.cell as? NSButtonCell)?.highlightsBy = []
+            }
+            styleSidebarMetaButton()
+        }
+        starDetailLabel?.stringValue = usageMilestones.starRowDetail(isEnglish: isEnglish)
+        if currentTab == .milestones,
+           displayedUsage?.count != updatedCount || displayedUsage?.day != Calendar.current.startOfDay(for: Date()) {
+            reloadCurrentTab()
+        }
+    }
+
+    @objc private func sidebarMetaClicked() {
+        guard isSidebarEasterEggActive else { return }
+        openWishPage()
+    }
+
+    @objc private func sidebarIconClicked() {
+        sidebarIconTapCount += 1
+        sidebarIconTapResetWorkItem?.cancel()
+        let resetItem = DispatchWorkItem { [weak self] in
+            MainActor.assumeIsolated {
+                self?.sidebarIconTapCount = 0
+            }
+        }
+        sidebarIconTapResetWorkItem = resetItem
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3.0, execute: resetItem)
+
+        animateSidebarIcon(wiggle: sidebarIconTapCount >= 2)
+        if sidebarIconTapCount >= 3 {
+            sidebarIconTapCount = 0
+            revealSidebarEasterEgg()
+        }
+    }
+
+    private func animateSidebarIcon(wiggle: Bool) {
+        guard let icon = sidebarIconButton, let layer = icon.layer else { return }
+        let cx = icon.bounds.midX
+        let cy = icon.bounds.midY
+
+        func centeredTransform(scale: CGFloat, angle: CGFloat) -> CATransform3D {
+            var t = CATransform3DIdentity
+            t = CATransform3DTranslate(t, cx, cy, 0)
+            t = CATransform3DScale(t, scale, scale, 1)
+            if angle != 0 {
+                t = CATransform3DRotate(t, angle, 0, 0, 1)
+            }
+            t = CATransform3DTranslate(t, -cx, -cy, 0)
+            return t
+        }
+
+        let animation = CAKeyframeAnimation(keyPath: "transform")
+        if wiggle {
+            animation.values = [
+                NSValue(caTransform3D: centeredTransform(scale: 1.0, angle: 0)),
+                NSValue(caTransform3D: centeredTransform(scale: 1.13, angle: -0.09)),
+                NSValue(caTransform3D: centeredTransform(scale: 1.08, angle: 0.09)),
+                NSValue(caTransform3D: centeredTransform(scale: 0.96, angle: -0.04)),
+                NSValue(caTransform3D: centeredTransform(scale: 1.0, angle: 0))
+            ]
+            animation.duration = 0.36
+        } else {
+            animation.values = [
+                NSValue(caTransform3D: centeredTransform(scale: 1.0, angle: 0)),
+                NSValue(caTransform3D: centeredTransform(scale: 1.11, angle: 0)),
+                NSValue(caTransform3D: centeredTransform(scale: 0.96, angle: 0)),
+                NSValue(caTransform3D: centeredTransform(scale: 1.0, angle: 0))
+            ]
+            animation.duration = 0.28
+        }
+        animation.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+        layer.add(animation, forKey: "menuWishIconPop")
+    }
+
+    private func revealSidebarEasterEgg() {
+        isSidebarEasterEggActive = true
+        refreshUsageMilestonesUI()
+        if let button = sidebarMetaButton {
+            button.alphaValue = 0.2
+            NSAnimationContext.runAnimationGroup { context in
+                context.duration = 0.22
+                button.animator().alphaValue = 1
+            }
+        }
+
+        sidebarEasterEggHideWorkItem?.cancel()
+        let hideItem = DispatchWorkItem { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.isSidebarEasterEggActive = false
+                self.refreshUsageMilestonesUI()
+            }
+        }
+        sidebarEasterEggHideWorkItem = hideItem
+        DispatchQueue.main.asyncAfter(deadline: .now() + 5.5, execute: hideItem)
     }
 
     private var currentVersionString: String {
@@ -3647,6 +3767,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         do {
             _ = try NewFileCreator.create(kind, in: folderURL,
                 templates: Bundle.main.resourceURL?.appendingPathComponent("Templates"))
+            usageMilestones.recordMainAppAction(.fileCreated)
+            refreshUsageMilestonesUI()
         } catch {
             showNativeAlert(
                 title: AppText.localized("无法新建文件", "Unable to Create File"),
@@ -3663,6 +3785,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         do {
             try task.run()
+            usageMilestones.recordMainAppAction(.terminalOpened)
+            refreshUsageMilestonesUI()
         } catch {
             NSLog("MenuWish fallback terminal failed: \(error.localizedDescription)")
         }
@@ -3685,80 +3809,22 @@ struct MenuWishApplication {
     }
 }
 
-@MainActor
-final class ClickableRowView: NSView {
-    var action: Selector?
-    weak var target: AnyObject?
-    var isEnabled: Bool = true
-    private var isHovered = false
-    private var isPressed = false
-    private var trackingArea: NSTrackingArea?
+private final class PreferencesContentView: NSView {
+    var onAppearanceChange: (() -> Void)?
+    private var refreshPending = false
 
-    override func updateTrackingAreas() {
-        super.updateTrackingAreas()
-        if let trackingArea {
-            removeTrackingArea(trackingArea)
-        }
-        let options: NSTrackingArea.Options = [.mouseEnteredAndExited, .activeInActiveApp, .assumeInside]
-        let area = NSTrackingArea(rect: bounds, options: options, owner: self, userInfo: nil)
-        addTrackingArea(area)
-        self.trackingArea = area
-    }
-
-    override func mouseEntered(with event: NSEvent) {
-        guard isEnabled else { return }
-        isHovered = true
-        needsDisplay = true
-    }
-
-    override func mouseExited(with event: NSEvent) {
-        isHovered = false
-        needsDisplay = true
-    }
-
-    override func mouseDown(with event: NSEvent) {
-        guard isEnabled else { return }
-        isPressed = true
-        needsDisplay = true
-    }
-
-    override func mouseUp(with event: NSEvent) {
-        isPressed = false
-        needsDisplay = true
-
-        guard isEnabled else { return }
-        let localPoint = convert(event.locationInWindow, from: nil)
-        if bounds.contains(localPoint) {
-            if let checkbox = subviews.first(where: { $0 is NSButton }) as? NSButton,
-               checkbox.frame.contains(localPoint) {
-                return
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        guard onAppearanceChange != nil, !refreshPending else { return }
+        // Let AppKit finish propagating the change before rebuilding any preview subviews.
+        refreshPending = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.refreshPending = false
+            guard self.window != nil else { return }
+            self.effectiveAppearance.performAsCurrentDrawingAppearance {
+                self.onAppearanceChange?()
             }
-            if let target, let action {
-                _ = target.perform(action, with: self)
-            }
-        }
-    }
-
-    override func draw(_ rect: NSRect) {
-        super.draw(rect)
-        guard isEnabled else { return }
-        let isDark: Bool
-        if let appearance = window?.effectiveAppearance {
-            isDark = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-        } else {
-            isDark = NSApp.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-        }
-
-        if isPressed {
-            let highlightRect = bounds.insetBy(dx: 4, dy: 4)
-            let path = NSBezierPath(roundedRect: highlightRect, xRadius: 8, yRadius: 8)
-            NSColor(white: isDark ? 1.0 : 0.0, alpha: isDark ? 0.12 : 0.06).set()
-            path.fill()
-        } else if isHovered {
-            let highlightRect = bounds.insetBy(dx: 4, dy: 4)
-            let path = NSBezierPath(roundedRect: highlightRect, xRadius: 8, yRadius: 8)
-            NSColor(white: isDark ? 1.0 : 0.0, alpha: isDark ? 0.06 : 0.03).set()
-            path.fill()
         }
     }
 }
@@ -3767,6 +3833,93 @@ private final class FlippedDocumentView: NSView {
     override var isFlipped: Bool { true }
 }
 
+@MainActor
+private final class SelectionButton: NSButton {
+    var isSelected = false
+    var selectedBackgroundColor: NSColor = .controlAccentColor
+    var hoverBackgroundColor: NSColor = .clear
+    var defaultBackgroundColor: NSColor = .clear
+    var selectedBorderColor: NSColor?
+    var defaultBorderColor: NSColor?
+    private var isHovered = false
+
+    // The artwork and labels are part of the same accessible click target.
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        super.hitTest(point) == nil ? nil : self
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        guard !trackingAreas.contains(where: { $0.owner === self }) else { return }
+        addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeInActiveApp, .inVisibleRect],
+                                       owner: self, userInfo: nil))
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        isHovered = true
+        updateAppearance()
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        isHovered = false
+        updateAppearance()
+    }
+
+    func updateAppearance() {
+        let background = isHovered && isEnabled ? hoverBackgroundColor : defaultBackgroundColor
+        layer?.backgroundColor = (isSelected ? selectedBackgroundColor : background).cgColor
+        if let border = isSelected ? selectedBorderColor : defaultBorderColor {
+            layer?.borderWidth = isSelected ? 1.5 : 0.5
+            layer?.borderColor = border.cgColor
+        }
+    }
+}
+
+@MainActor
+private final class PreviewStageCanvasView: NSView {
+    private let gradientLayer = CAGradientLayer()
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        layer?.cornerRadius = 11
+        layer?.cornerCurve = .continuous
+        layer?.borderWidth = 0.5
+        layer?.masksToBounds = true
+        gradientLayer.startPoint = CGPoint(x: 0.5, y: 1.0)
+        gradientLayer.endPoint = CGPoint(x: 0.5, y: 0.0)
+        layer?.insertSublayer(gradientLayer, at: 0)
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func layout() {
+        super.layout()
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        gradientLayer.frame = bounds
+        CATransaction.commit()
+    }
+
+    func updateAppearance(isDark: Bool) {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        if isDark {
+            gradientLayer.colors = [
+                NSColor(srgbRed: 0.145, green: 0.153, blue: 0.173, alpha: 0.86).cgColor,
+                NSColor(srgbRed: 0.102, green: 0.108, blue: 0.125, alpha: 0.92).cgColor
+            ]
+            layer?.borderColor = NSColor.white.withAlphaComponent(0.09).cgColor
+        } else {
+            gradientLayer.colors = [
+                NSColor(srgbRed: 0.969, green: 0.973, blue: 0.980, alpha: 1.0).cgColor,
+                NSColor(srgbRed: 0.925, green: 0.935, blue: 0.953, alpha: 1.0).cgColor
+            ]
+            layer?.borderColor = NSColor.black.withAlphaComponent(0.075).cgColor
+        }
+        CATransaction.commit()
+    }
+}
 
 /// The entire header handles dragging, including its label and grip.
 @MainActor
