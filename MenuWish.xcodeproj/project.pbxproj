@@ -13,6 +13,7 @@
 		0A0A00000000000000000004 /* Cocoa.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 0A0A00000000000000000031 /* Cocoa.framework */; };
 		0A0A00000000000000000005 /* FinderSync.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 0A0A00000000000000000032 /* FinderSync.framework */; };
 		0A0A00000000000000000006 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 0A0A00000000000000000019 /* Assets.xcassets */; };
+		0B0B00000000000000000218 /* AppIcon2026Corners.icon in Resources */ = {isa = PBXBuildFile; fileRef = 0B0B00000000000000000118 /* AppIcon2026Corners.icon */; };
 		0A0A00000000000000000007 /* InfoPlist.strings in Resources */ = {isa = PBXBuildFile; fileRef = 0A0A0000000000000000001C /* InfoPlist.strings */; };
 		0A0A00000000000000000008 /* InfoPlist.strings in Resources */ = {isa = PBXBuildFile; fileRef = 0A0A0000000000000000001D /* InfoPlist.strings */; };
 		0B0B00000000000000000201 /* NewFileKind.swift */ = {isa = PBXBuildFile; fileRef = 0B0B00000000000000000101; };
@@ -30,6 +31,7 @@
 		0B0B00000000000000000213 /* MenuIcons */ = {isa = PBXBuildFile; fileRef = 0B0B00000000000000000109; };
 		0B0B00000000000000000214 /* UpdateDownload.swift */ = {isa = PBXBuildFile; fileRef = 0B0B00000000000000000114; };
 		0B0B00000000000000000215 /* UpdateDownloadWindow.swift */ = {isa = PBXBuildFile; fileRef = 0B0B00000000000000000115; };
+		0B0B00000000000000000217 /* AppIcons */ = {isa = PBXBuildFile; fileRef = 0B0B00000000000000000117; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -63,6 +65,7 @@
 		0A0A00000000000000000014 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		0A0A00000000000000000018 /* MenuWishFinderExtension.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = MenuWishFinderExtension.entitlements; sourceTree = "<group>"; };
 		0A0A00000000000000000019 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+		0B0B00000000000000000118 /* AppIcon2026Corners.icon */ = {isa = PBXFileReference; lastKnownFileType = folder.iconcomposer.icon; path = AppIcon2026Corners.icon; sourceTree = "<group>"; };
 		0A0A0000000000000000001A /* zh-Hans */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = "zh-Hans"; path = "zh-Hans.lproj/InfoPlist.strings"; sourceTree = "<group>"; };
 		0A0A0000000000000000001B /* zh-Hans */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = "zh-Hans"; path = "zh-Hans.lproj/InfoPlist.strings"; sourceTree = "<group>"; };
 		0A0A0000000000000000001E /* zh-Hant */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = "zh-Hant"; path = "zh-Hant.lproj/InfoPlist.strings"; sourceTree = "<group>"; };
@@ -85,6 +88,7 @@
 		0B0B00000000000000000109 /* MenuIcons */ = {isa = PBXFileReference; lastKnownFileType = folder; path = Shared/MenuIcons; sourceTree = SOURCE_ROOT; };
 		0B0B00000000000000000114 /* UpdateDownload.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MenuWish/UpdateDownload.swift; sourceTree = SOURCE_ROOT; };
 		0B0B00000000000000000115 /* UpdateDownloadWindow.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MenuWish/UpdateDownloadWindow.swift; sourceTree = SOURCE_ROOT; };
+		0B0B00000000000000000117 /* AppIcons */ = {isa = PBXFileReference; lastKnownFileType = folder; path = "MenuWish/Resources/AppIcons"; sourceTree = SOURCE_ROOT; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -121,6 +125,7 @@
 				0B0B00000000000000000115 /* UpdateDownloadWindow.swift */,
 				0B0B00000000000000000103 /* UpdateChecker.swift */,
 				0B0B00000000000000000104 /* Templates */,
+				0B0B00000000000000000117 /* AppIcons */,
 				0B0B00000000000000000105 /* ReleaseNotesView.swift */,
 				0B0B00000000000000000106 /* MenuLayout.swift */,
 				0B0B00000000000000000107 /* AppDisplayLocation.swift */,
@@ -146,6 +151,7 @@
 				0A0A00000000000000000011 /* AppDelegate.swift */,
 				0A0A00000000000000000013 /* Info.plist */,
 				0A0A00000000000000000019 /* Assets.xcassets */,
+				0B0B00000000000000000118 /* AppIcon2026Corners.icon */,
 				0A0A0000000000000000001C /* InfoPlist.strings */,
 			);
 			path = MenuWish;
@@ -263,7 +269,9 @@
 			buildActionMask = 2147483647;
 			files = (
 				0A0A00000000000000000006 /* Assets.xcassets in Resources */,
+				0B0B00000000000000000218 /* AppIcon2026Corners.icon in Resources */,
 				0B0B00000000000000000204 /* Templates */,
+				0B0B00000000000000000217 /* AppIcons */,
 				0B0B00000000000000000212 /* MenuIcons */,
 				0A0A00000000000000000007 /* InfoPlist.strings in Resources */,
 			);

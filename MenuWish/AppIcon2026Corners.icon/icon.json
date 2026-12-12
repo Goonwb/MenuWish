@@ -1,0 +1,19 @@
+{
+  "fill": { "solid": "srgb:0.00000,0.30588,0.23137,1.00000" },
+  "groups": [
+    {
+      "name": "Classic Emerald",
+      "layers": [
+        {
+          "name": "MenuWish",
+          "image-name": "MenuWish-source.png",
+          "glass": false,
+          "position": { "scale": 1.28, "translation-in-points": [-3, 6] }
+        }
+      ],
+      "shadow": { "kind": "neutral", "opacity": 0.0 },
+      "translucency": { "enabled": false, "value": 0.5 }
+    }
+  ],
+  "supported-platforms": { "squares": "shared", "circles": ["watchOS"] }
+}
