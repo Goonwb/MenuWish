@@ -110,13 +110,43 @@ enum UpdateChecker {
         return .upToDate(release)
     }
 
-    private static func versionParts(_ value: String) -> [Int]? {
+    static func normalizedVersionString(_ value: String) -> String {
         var version = value.trimmingCharacters(in: .whitespacesAndNewlines)
-        if version.lowercased().hasPrefix("v") { version.removeFirst() }
+        if version.lowercased().hasPrefix("v") {
+            version.removeFirst()
+        }
+        return version
+    }
+
+    static func versionParts(_ value: String) -> [Int]? {
+        let version = normalizedVersionString(value)
         let parts = version.split(separator: ".", omittingEmptySubsequences: false)
         guard (2...4).contains(parts.count),
               parts.allSatisfy({ !$0.isEmpty && $0.allSatisfy({ $0.isASCII && $0.isNumber }) }) else { return nil }
         let numbers = parts.compactMap { Int($0) }
         return numbers.count == parts.count ? numbers : nil
+    }
+
+    static func versionsEqual(_ lhs: String, _ rhs: String) -> Bool {
+        guard let a = versionParts(lhs), let b = versionParts(rhs) else { return false }
+        let count = max(a.count, b.count)
+        for index in 0..<count {
+            let left = index < a.count ? a[index] : 0
+            let right = index < b.count ? b[index] : 0
+            if left != right { return false }
+        }
+        return true
+    }
+
+    static func isNewerVersion(_ candidate: String, than baseline: String) -> Bool {
+        guard let a = versionParts(candidate), let b = versionParts(baseline) else { return false }
+        let count = max(a.count, b.count)
+        for index in 0..<count {
+            let left = index < a.count ? a[index] : 0
+            let right = index < b.count ? b[index] : 0
+            if left > right { return true }
+            if left < right { return false }
+        }
+        return false
     }
 }
