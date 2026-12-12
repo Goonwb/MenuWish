@@ -167,8 +167,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var window: NSWindow?
     private var statusItem: NSStatusItem?
     private var statusMenuAuthorizationItem: NSMenuItem?
-    private var receivedActionURL = false
-    private let launchedForFinderAction = CommandLine.arguments.contains("--finder-action")
     private let preferences = MenuWishPreferences.store()
     private var currentTab: SidebarTab = .general
     private var reorderSheet: NSWindow?
@@ -246,14 +244,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if let bundledIcon = bundledApplicationIconImage() {
             NSApp.applicationIconImage = bundledIcon
         }
-        // Finder-only launches must stay accessory apps and never create a status item.
-        guard !launchedForFinderAction else { return }
 
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
-            guard let self, !self.receivedActionURL else {
-                return
-            }
-            self.showWindow()
+        // Finder action URLs are non-default launches. Keep them in LSUIElement mode
+        // until the user explicitly opens settings.
+        if notification.userInfo?[NSApplication.launchIsDefaultUserInfoKey] as? Bool == true {
+            showWindow()
         }
     }
 
@@ -3612,8 +3607,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc private func handleGetURLEvent(_ event: NSAppleEventDescriptor, withReplyEvent replyEvent: NSAppleEventDescriptor) {
-        receivedActionURL = true
-
         guard
             let urlString = event.paramDescriptor(forKeyword: keyDirectObject)?.stringValue,
             let url = URL(string: urlString),
