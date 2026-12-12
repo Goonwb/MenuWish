@@ -190,6 +190,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     }
     private var contentContainer: NSView?
     private var sidebarButtons: [SidebarTab: SelectionButton] = [:]
+    private var iconVariantCells: [SelectionButton] = []
     private var preferenceSwitches: [String: NSSwitch] = [:]
     private var preferenceRows: [String: NSView] = [:]
     private var statusDetailLabels: [String: NSTextField] = [:]
@@ -319,7 +320,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         separator.wantsLayer = true
         separator.layer?.backgroundColor = separatorLayerColor.cgColor
 
-        let content = NSView()
+        let content = PreferencesContentView()
         content.translatesAutoresizingMaskIntoConstraints = false
         visualView.addSubview(sidebar)
         visualView.addSubview(separator)
@@ -344,6 +345,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
 
         self.window = window
         self.contentContainer = content
+        content.onAppearanceChange = { [weak self, weak separator] in
+            guard let self else { return }
+            separator?.layer?.backgroundColor = self.separatorLayerColor.cgColor
+            self.refreshVisibleAppearance()
+        }
         selectSidebarTab(.general)
         refreshAuthorizationStatus()
     }
@@ -490,6 +496,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         preferenceRows.removeAll()
         statusDetailLabels.removeAll()
         popupControls.removeAll()
+        iconVariantCells.removeAll()
         cardViews.removeAll()
         dividerLines.removeAll()
         iconTileViews.removeAll()
@@ -931,6 +938,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         return card
     }
 
+    private func styleIconVariantCell(_ cell: SelectionButton) {
+        cell.selectedBorderColor = brandIconGreen
+        cell.selectedBackgroundColor = brandIconGreen.withAlphaComponent(usesDarkAppearance ? 0.14 : 0.075)
+        let ink: NSColor = usesDarkAppearance ? .white : .black
+        cell.defaultBackgroundColor = ink.withAlphaComponent(usesDarkAppearance ? 0.03 : 0.02)
+        cell.hoverBackgroundColor = ink.withAlphaComponent(usesDarkAppearance ? 0.07 : 0.045)
+        cell.defaultBorderColor = ink.withAlphaComponent(usesDarkAppearance ? 0.09 : 0.07)
+        cell.updateAppearance()
+    }
+
     private func appIconVariantCell(_ variant: AppIconVariant, isEnglish: Bool) -> NSView {
         let total = usageMilestones.totalActionCount
         let enabled = usageMilestones.canSelectIcon(variant)
@@ -945,13 +962,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         cell.layer?.cornerRadius = 12
         cell.layer?.cornerCurve = .continuous
         cell.isSelected = selected
-        cell.selectedBorderColor = brandIconGreen
-        cell.selectedBackgroundColor = brandIconGreen.withAlphaComponent(usesDarkAppearance ? 0.14 : 0.075)
-        let ink: NSColor = usesDarkAppearance ? .white : .black
-        cell.defaultBackgroundColor = ink.withAlphaComponent(usesDarkAppearance ? 0.03 : 0.02)
-        cell.hoverBackgroundColor = ink.withAlphaComponent(usesDarkAppearance ? 0.07 : 0.045)
-        cell.defaultBorderColor = ink.withAlphaComponent(usesDarkAppearance ? 0.09 : 0.07)
-        cell.updateAppearance()
+        iconVariantCells.append(cell)
+        styleIconVariantCell(cell)
 
         let icon = NSImageView(image: appIcons.image(for: variant))
         icon.imageScaling = .scaleProportionallyUpOrDown
@@ -1238,15 +1250,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         scroll.hasVerticalScroller = true
         scroll.autohidesScrollers = true
         scroll.drawsBackground = true
-        scroll.backgroundColor = usesDarkAppearance
-            ? NSColor(white: 0.12, alpha: 0.9)
-            : NSColor(white: 0.98, alpha: 0.95)
         scroll.wantsLayer = true
         scroll.layer?.cornerRadius = 10
         scroll.layer?.borderWidth = 0.5
-        scroll.layer?.borderColor = usesDarkAppearance
-            ? NSColor.white.withAlphaComponent(0.12).cgColor
-            : NSColor.black.withAlphaComponent(0.1).cgColor
         scroll.automaticallyAdjustsContentInsets = false
 
         let docView = CategoryReorderDocumentView()
@@ -1355,6 +1361,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
 
     private func renderSheetList() {
         guard let stack = sheetStackView, let scroll = sheetScrollView else { return }
+        scroll.backgroundColor = usesDarkAppearance
+            ? NSColor(white: 0.12, alpha: 0.9)
+            : NSColor(white: 0.98, alpha: 0.95)
+        scroll.layer?.borderColor = usesDarkAppearance
+            ? NSColor.white.withAlphaComponent(0.12).cgColor
+            : NSColor.black.withAlphaComponent(0.1).cgColor
         let origin = scroll.contentView.bounds.origin
         stack.subviews.forEach { $0.removeFromSuperview() }
 
@@ -2869,7 +2881,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     @objc private func appearanceSelectionChanged(_ sender: NSPopUpButton) {
         updateStringPreference(from: sender)
         applyAppearancePreference()
-        refreshVisibleAppearance()
     }
 
     private func updateStringPreference(from sender: NSPopUpButton) {
@@ -2943,15 +2954,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             refreshSidebarSelectionAppearance()
             styleSidebarMetaButton()
             stylePostUpdateBanner()
-            if currentTab == .milestones {
-                reloadCurrentTab()
-                return
+            switch currentTab {
+            case .general:
+                versionBadge?.layer?.backgroundColor = versionBadgeBackgroundColor.cgColor
+                versionBadge?.layer?.borderColor = versionBadgeBorderColor.cgColor
+                versionBadgeLabel?.textColor = .controlAccentColor
+                applyAuthorizationStatus(finderExtensionEnabled)
+            case .actions:
+                renderMenuPreview()
+                renderSheetList()
+            case .milestones:
+                iconVariantCells.forEach(styleIconVariantCell)
+                usageHeatmap?.needsDisplay = true
             }
-            versionBadge?.layer?.backgroundColor = versionBadgeBackgroundColor.cgColor
-            versionBadge?.layer?.borderColor = versionBadgeBorderColor.cgColor
-            versionBadgeLabel?.textColor = .controlAccentColor
-            applyAuthorizationStatus(finderExtensionEnabled)
-            renderMenuPreview()
         }
     }
 
@@ -3795,6 +3810,26 @@ struct MenuWishApplication {
         let delegate = AppDelegate()
         app.delegate = delegate
         app.run()
+    }
+}
+
+private final class PreferencesContentView: NSView {
+    var onAppearanceChange: (() -> Void)?
+    private var refreshPending = false
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        guard onAppearanceChange != nil, !refreshPending else { return }
+        // Let AppKit finish propagating the change before rebuilding any preview subviews.
+        refreshPending = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.refreshPending = false
+            guard self.window != nil else { return }
+            self.effectiveAppearance.performAsCurrentDrawingAppearance {
+                self.onAppearanceChange?()
+            }
+        }
     }
 }
 
