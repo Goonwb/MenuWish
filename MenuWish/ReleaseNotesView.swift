@@ -26,7 +26,7 @@ final class ReleaseNotesView: NSView {
 
     convenience init(release: ReleaseDetails, isEnglish: Bool) {
         self.init(frame: NSRect(x: 0, y: 0, width: 430, height: 232))
-        update(release: release, isEnglish: isEnglish)
+        update(release: release, isEnglish: isEnglish, width: bounds.width)
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
@@ -75,19 +75,19 @@ final class ReleaseNotesView: NSView {
         refreshAppearanceColors()
     }
 
-    func update(release: ReleaseDetails, isEnglish: Bool) {
+    @discardableResult
+    func update(release: ReleaseDetails, isEnglish: Bool, width: CGFloat) -> CGFloat {
         if let body = release.notes {
             currentNotes = body.isEmpty
                 ? (isEnglish ? "No release notes were provided for this version." : "本次发布未填写更新说明。")
                 : body
         } else {
             currentNotes = isEnglish
-                ? "The version was checked, but release notes are temporarily unavailable. Open the release page to read them."
-                : "已确认版本信息，暂时无法获取更新明细。可前往发布页面查看。"
+                ? "Release notes are temporarily unavailable."
+                : "暂时无法获取更新说明。"
         }
-        lastLayoutWidth = 0
         needsScrollToTop = true
-        rebuildTextLayout(force: true)
+        return rebuildTextLayout(viewportWidth: width)
     }
 
     override func viewDidChangeEffectiveAppearance() {
@@ -98,7 +98,9 @@ final class ReleaseNotesView: NSView {
 
     override func layout() {
         super.layout()
-        rebuildTextLayout(force: false)
+        let width = scrollView.contentSize.width
+        guard width > 40, abs(width - lastLayoutWidth) > 0.5 else { return }
+        _ = rebuildTextLayout(viewportWidth: width)
     }
 
     private func refreshAppearanceColors() {
@@ -108,10 +110,7 @@ final class ReleaseNotesView: NSView {
         }
     }
 
-    private func rebuildTextLayout(force: Bool) {
-        let viewportWidth = scrollView.contentSize.width
-        guard viewportWidth > 40 else { return }
-        guard force || abs(viewportWidth - lastLayoutWidth) > 0.5 else { return }
+    private func rebuildTextLayout(viewportWidth: CGFloat) -> CGFloat {
         lastLayoutWidth = viewportWidth
 
         let contentWidth = max(40, viewportWidth - textView.textContainerInset.width * 2)
@@ -120,13 +119,15 @@ final class ReleaseNotesView: NSView {
         layoutManager.ensureLayout(for: textContainer)
 
         let usedHeight = ceil(layoutManager.usedRect(for: textContainer).height)
-        let targetHeight = max(scrollView.contentSize.height, usedHeight + textView.textContainerInset.height * 2)
+        let contentHeight = usedHeight + textView.textContainerInset.height * 2
+        let targetHeight = max(scrollView.contentSize.height, contentHeight)
         textView.setFrameSize(NSSize(width: viewportWidth, height: targetHeight))
-        if force || needsScrollToTop {
+        if needsScrollToTop {
             scrollView.contentView.scroll(to: .zero)
             needsScrollToTop = false
         }
         scrollView.reflectScrolledClipView(scrollView.contentView)
+        return contentHeight
     }
 
     private static func formatted(_ markdown: String, contentWidth: CGFloat) -> NSAttributedString {

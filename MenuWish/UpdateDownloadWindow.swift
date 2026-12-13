@@ -34,6 +34,15 @@ final class UpdateWindowController: NSWindowController, NSWindowDelegate {
     private let onCheckStateChanged: (Bool) -> Void
     private let onClose: () -> Void
 
+    private enum Layout {
+        static let margin: CGFloat = 24
+        static let iconTop: CGFloat = 22
+        static let iconSize: CGFloat = 64
+        static let notesGap: CGFloat = 10
+        static let footerHeight: CGFloat = 32
+        static let footerBottom: CGFloat = 18
+    }
+
     private let iconView = NSImageView()
     private let mainStack = NSStackView()
     private let titleLabel = NSTextField(wrappingLabelWithString: "")
@@ -61,7 +70,6 @@ final class UpdateWindowController: NSWindowController, NSWindowDelegate {
     private var isBusyInstalling = false
     private var hasHandedOffInstall = false
     private var isClosed = false
-    private var hasPresentedOnce = false
 
     init(
         currentVersion: String,
@@ -165,8 +173,8 @@ final class UpdateWindowController: NSWindowController, NSWindowDelegate {
         progressSection.addArrangedSubview(progressIndicator)
         progressSection.addArrangedSubview(progressDetailLabel)
 
-        notesHeaderLabel.font = .systemFont(ofSize: 12, weight: .semibold)
-        notesHeaderLabel.textColor = .secondaryLabelColor
+        notesHeaderLabel.font = .systemFont(ofSize: 13, weight: .semibold)
+        notesHeaderLabel.setContentHuggingPriority(.required, for: .vertical)
         notesHeaderLabel.translatesAutoresizingMaskIntoConstraints = false
 
         notesSection.orientation = .vertical
@@ -184,7 +192,6 @@ final class UpdateWindowController: NSWindowController, NSWindowDelegate {
         mainStack.addArrangedSubview(titleLabel)
         mainStack.addArrangedSubview(subtitleLabel)
         mainStack.addArrangedSubview(progressSection)
-        mainStack.addArrangedSubview(notesSection)
 
         releasePageButton.isBordered = false
         releasePageButton.font = .systemFont(ofSize: 12.5, weight: .regular)
@@ -233,19 +240,21 @@ final class UpdateWindowController: NSWindowController, NSWindowDelegate {
 
         content.addSubview(iconView)
         content.addSubview(mainStack)
+        content.addSubview(notesSection)
         content.addSubview(footerView)
 
-        let notesPreferredHeight = releaseNotesView.heightAnchor.constraint(equalToConstant: 232)
-        notesPreferredHeight.priority = NSLayoutConstraint.Priority(749)
+        // Allow the notes to collapse in compact states.
+        let notesBottom = notesSection.bottomAnchor.constraint(equalTo: footerView.topAnchor, constant: -Layout.notesGap)
+        notesBottom.priority = .defaultHigh
 
         NSLayoutConstraint.activate([
-            iconView.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 24),
-            iconView.topAnchor.constraint(equalTo: content.topAnchor, constant: 22),
-            iconView.widthAnchor.constraint(equalToConstant: 64),
-            iconView.heightAnchor.constraint(equalToConstant: 64),
+            iconView.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: Layout.margin),
+            iconView.topAnchor.constraint(equalTo: content.topAnchor, constant: Layout.iconTop),
+            iconView.widthAnchor.constraint(equalToConstant: Layout.iconSize),
+            iconView.heightAnchor.constraint(equalToConstant: Layout.iconSize),
 
             mainStack.leadingAnchor.constraint(equalTo: iconView.trailingAnchor, constant: 18),
-            mainStack.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -24),
+            mainStack.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -Layout.margin),
             mainStack.topAnchor.constraint(equalTo: content.topAnchor, constant: 20),
             mainStack.bottomAnchor.constraint(lessThanOrEqualTo: footerView.topAnchor, constant: -14),
 
@@ -255,14 +264,16 @@ final class UpdateWindowController: NSWindowController, NSWindowDelegate {
             progressIndicator.widthAnchor.constraint(equalTo: progressSection.widthAnchor),
             progressDetailLabel.widthAnchor.constraint(equalTo: progressSection.widthAnchor),
 
-            notesSection.widthAnchor.constraint(equalTo: mainStack.widthAnchor),
+            notesSection.topAnchor.constraint(equalTo: iconView.bottomAnchor, constant: Layout.notesGap),
+            notesSection.leadingAnchor.constraint(equalTo: footerView.leadingAnchor),
+            notesSection.trailingAnchor.constraint(equalTo: footerView.trailingAnchor),
             releaseNotesView.widthAnchor.constraint(equalTo: notesSection.widthAnchor),
-            notesPreferredHeight,
+            notesBottom,
 
-            footerView.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 24),
-            footerView.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -24),
-            footerView.bottomAnchor.constraint(equalTo: content.bottomAnchor, constant: -18),
-            footerView.heightAnchor.constraint(equalToConstant: 32),
+            footerView.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: Layout.margin),
+            footerView.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -Layout.margin),
+            footerView.bottomAnchor.constraint(equalTo: content.bottomAnchor, constant: -Layout.footerBottom),
+            footerView.heightAnchor.constraint(equalToConstant: Layout.footerHeight),
 
             leftButtonsStack.leadingAnchor.constraint(equalTo: footerView.leadingAnchor),
             leftButtonsStack.centerYAnchor.constraint(equalTo: footerView.centerYAnchor),
@@ -277,10 +288,11 @@ final class UpdateWindowController: NSWindowController, NSWindowDelegate {
 
     // MARK: - State Rendering
 
-    private func transition(to newPhase: Phase, animateResize: Bool = true) {
+    private func transition(to newPhase: Phase) {
         phase = newPhase
         let isChecking = isActivelyChecking
         onCheckStateChanged(isChecking)
+        releasePageButton.isHidden = true
 
         switch newPhase {
         case .checking:
@@ -293,7 +305,6 @@ final class UpdateWindowController: NSWindowController, NSWindowDelegate {
             progressDetailLabel.stringValue = localized("正在连接 GitHub Releases…", "Connecting to GitHub Releases…")
             notesSection.isHidden = true
 
-            releasePageButton.isHidden = true
             fallbackOpenButton.isHidden = true
             primaryButton.isHidden = true
             secondaryButton.isHidden = false
@@ -302,7 +313,7 @@ final class UpdateWindowController: NSWindowController, NSWindowDelegate {
             secondaryButton.keyEquivalent = "\u{1b}"
             primaryButton.keyEquivalent = ""
 
-            resizeWindow(to: NSSize(width: 460, height: 148), animate: animateResize)
+            resizeWindow(to: NSSize(width: 460, height: 148))
 
         case .upToDate:
             setWindowCloseEnabled(true)
@@ -316,7 +327,6 @@ final class UpdateWindowController: NSWindowController, NSWindowDelegate {
             progressSection.isHidden = true
             notesSection.isHidden = true
 
-            releasePageButton.isHidden = true
             fallbackOpenButton.isHidden = true
             secondaryButton.isHidden = true
             primaryButton.isHidden = false
@@ -325,7 +335,7 @@ final class UpdateWindowController: NSWindowController, NSWindowDelegate {
             primaryButton.keyEquivalent = "\r"
             secondaryButton.keyEquivalent = ""
 
-            resizeWindow(to: NSSize(width: 460, height: 148), animate: animateResize)
+            resizeWindow(to: NSSize(width: 460, height: 148))
 
         case .noRelease:
             setWindowCloseEnabled(true)
@@ -339,7 +349,6 @@ final class UpdateWindowController: NSWindowController, NSWindowDelegate {
             progressSection.isHidden = true
             notesSection.isHidden = true
 
-            releasePageButton.isHidden = true
             fallbackOpenButton.isHidden = true
             secondaryButton.isHidden = true
             primaryButton.isHidden = false
@@ -348,7 +357,7 @@ final class UpdateWindowController: NSWindowController, NSWindowDelegate {
             primaryButton.keyEquivalent = "\r"
             secondaryButton.keyEquivalent = ""
 
-            resizeWindow(to: NSSize(width: 460, height: 150), animate: animateResize)
+            resizeWindow(to: NSSize(width: 460, height: 150))
 
         case let .available(release):
             setWindowCloseEnabled(true)
@@ -358,26 +367,20 @@ final class UpdateWindowController: NSWindowController, NSWindowDelegate {
                 "A new version of MenuWish is available!"
             )
             subtitleLabel.isHidden = false
-            if release.installer != nil {
-                subtitleLabel.stringValue = localized(
-                    "MenuWish \(targetVersion) 现已推出 — 您当前使用的是 \(currentVersion)。是否立即下载并安装？",
-                    "MenuWish \(targetVersion) is now available—you have \(currentVersion). Would you like to install it now?"
-                )
-            } else {
-                subtitleLabel.stringValue = localized(
-                    "MenuWish \(targetVersion) 现已推出 — 您当前使用的是 \(currentVersion)。",
-                    "MenuWish \(targetVersion) is now available—you have \(currentVersion)."
-                )
-            }
+            let versions = localized(
+                "MenuWish \(targetVersion) 可供下载，您现在的版本是 \(currentVersion)。",
+                "MenuWish \(targetVersion) is available. You’re using \(currentVersion)."
+            )
+            subtitleLabel.stringValue = versions + (release.installer == nil ? "" : localized(
+                "要现在下载并安装吗？", " Download and install it now?"
+            ))
             progressIndicator.stopAnimation(nil)
             progressSection.isHidden = true
 
-            notesHeaderLabel.stringValue = localized("发布说明：", "Release Notes:")
-            releaseNotesView.update(release: release, isEnglish: isEnglish)
+            notesHeaderLabel.stringValue = localized("新功能与改进", "What’s New")
+            let width: CGFloat = 560
+            let notesHeight = releaseNotesView.update(release: release, isEnglish: isEnglish, width: width - 2 * Layout.margin)
             notesSection.isHidden = false
-
-            releasePageButton.isHidden = false
-            releasePageButton.title = localized("在 GitHub 查看", "View on GitHub")
             fallbackOpenButton.isHidden = true
             secondaryButton.isHidden = false
             secondaryButton.isEnabled = true
@@ -390,7 +393,11 @@ final class UpdateWindowController: NSWindowController, NSWindowDelegate {
                 : localized("前往下载", "Download on GitHub")
             primaryButton.keyEquivalent = "\r"
 
-            resizeWindow(to: NSSize(width: 560, height: 446), animate: animateResize)
+            let headerHeight = Layout.iconTop + Layout.iconSize + Layout.notesGap
+            let sectionHeight = notesHeaderLabel.intrinsicContentSize.height + notesSection.spacing
+            let footerHeight = Layout.notesGap + Layout.footerHeight + Layout.footerBottom
+            let height = headerHeight + sectionHeight + min(max(notesHeight, 68), 280) + footerHeight
+            resizeWindow(to: NSSize(width: width, height: ceil(height)))
 
         case let .downloading(release, _):
             setWindowCloseEnabled(true)
@@ -406,7 +413,6 @@ final class UpdateWindowController: NSWindowController, NSWindowDelegate {
             progressDetailLabel.stringValue = localized("正在连接下载服务器…", "Connecting…")
             notesSection.isHidden = true
 
-            releasePageButton.isHidden = true
             fallbackOpenButton.isHidden = true
             primaryButton.isHidden = true
             secondaryButton.isHidden = false
@@ -415,7 +421,7 @@ final class UpdateWindowController: NSWindowController, NSWindowDelegate {
             secondaryButton.keyEquivalent = "\u{1b}"
             primaryButton.keyEquivalent = ""
 
-            resizeWindow(to: NSSize(width: 460, height: 152), animate: animateResize)
+            resizeWindow(to: NSSize(width: 460, height: 152))
 
         case let .verifying(release, _):
             setWindowCloseEnabled(true)
@@ -430,7 +436,6 @@ final class UpdateWindowController: NSWindowController, NSWindowDelegate {
             progressDetailLabel.stringValue = localized("正在校验安装包完整性…", "Verifying download integrity…")
             notesSection.isHidden = true
 
-            releasePageButton.isHidden = true
             fallbackOpenButton.isHidden = true
             primaryButton.isHidden = true
             secondaryButton.isHidden = false
@@ -439,7 +444,7 @@ final class UpdateWindowController: NSWindowController, NSWindowDelegate {
             secondaryButton.keyEquivalent = "\u{1b}"
             primaryButton.keyEquivalent = ""
 
-            resizeWindow(to: NSSize(width: 460, height: 152), animate: animateResize)
+            resizeWindow(to: NSSize(width: 460, height: 152))
 
         case let .preparing(release, _):
             setWindowCloseEnabled(true)
@@ -454,7 +459,6 @@ final class UpdateWindowController: NSWindowController, NSWindowDelegate {
             progressDetailLabel.stringValue = localized("正在解压并验证应用签名…", "Extracting and verifying app bundle…")
             notesSection.isHidden = true
 
-            releasePageButton.isHidden = true
             fallbackOpenButton.isHidden = true
             primaryButton.isHidden = true
             secondaryButton.isHidden = false
@@ -463,7 +467,7 @@ final class UpdateWindowController: NSWindowController, NSWindowDelegate {
             secondaryButton.keyEquivalent = "\u{1b}"
             primaryButton.keyEquivalent = ""
 
-            resizeWindow(to: NSSize(width: 460, height: 152), animate: animateResize)
+            resizeWindow(to: NSSize(width: 460, height: 152))
 
         case .installing:
             setWindowCloseEnabled(false)
@@ -478,7 +482,6 @@ final class UpdateWindowController: NSWindowController, NSWindowDelegate {
             )
             notesSection.isHidden = true
 
-            releasePageButton.isHidden = true
             fallbackOpenButton.isHidden = true
             primaryButton.isHidden = true
             secondaryButton.isHidden = false
@@ -487,7 +490,7 @@ final class UpdateWindowController: NSWindowController, NSWindowDelegate {
             secondaryButton.keyEquivalent = ""
             primaryButton.keyEquivalent = ""
 
-            resizeWindow(to: NSSize(width: 460, height: 152), animate: animateResize)
+            resizeWindow(to: NSSize(width: 460, height: 152))
 
         case let .failed(context):
             setWindowCloseEnabled(true)
@@ -511,7 +514,7 @@ final class UpdateWindowController: NSWindowController, NSWindowDelegate {
             primaryButton.title = localized("重试", "Try Again")
             primaryButton.keyEquivalent = "\r"
 
-            resizeWindow(to: NSSize(width: 480, height: 168), animate: animateResize)
+            resizeWindow(to: NSSize(width: 480, height: 168))
         }
     }
 
@@ -519,23 +522,10 @@ final class UpdateWindowController: NSWindowController, NSWindowDelegate {
         window?.standardWindowButton(.closeButton)?.isEnabled = enabled
     }
 
-    private func resizeWindow(to contentSize: NSSize, animate: Bool) {
+    private func resizeWindow(to contentSize: NSSize) {
         guard let window else { return }
         let targetFrameSize = window.frameRect(forContentRect: NSRect(origin: .zero, size: contentSize)).size
         let currentFrame = window.frame
-        let shouldAnimate = animate && hasPresentedOnce
-        hasPresentedOnce = true
-
-        if !shouldAnimate {
-            var frame = currentFrame
-            frame.origin.x = round(currentFrame.midX - targetFrameSize.width / 2)
-            frame.origin.y = round(currentFrame.maxY - targetFrameSize.height)
-            frame.size = targetFrameSize
-            window.setFrame(frame, display: true, animate: false)
-            window.contentView?.layoutSubtreeIfNeeded()
-            return
-        }
-
         var targetFrame = NSRect(
             x: round(currentFrame.midX - targetFrameSize.width / 2),
             y: round(currentFrame.maxY - targetFrameSize.height),
@@ -546,7 +536,9 @@ final class UpdateWindowController: NSWindowController, NSWindowDelegate {
             targetFrame.origin.x = min(max(targetFrame.origin.x, visible.minX + 16), visible.maxX - targetFrame.width - 16)
             targetFrame.origin.y = min(max(targetFrame.origin.y, visible.minY + 16), visible.maxY - targetFrame.height - 16)
         }
-        window.setFrame(targetFrame, display: true, animate: true)
+        window.setFrame(targetFrame, display: false, animate: false)
+        window.contentView?.layoutSubtreeIfNeeded()
+        window.displayIfNeeded()
     }
 
     // MARK: - Update Flow Operations
@@ -554,7 +546,7 @@ final class UpdateWindowController: NSWindowController, NSWindowDelegate {
     private func beginCheck() {
         operation?.cancel()
         discardActiveArchive()
-        transition(to: .checking, animateResize: true)
+        transition(to: .checking)
 
         let version = currentVersion
         operation = Task { [weak self] in
@@ -622,7 +614,7 @@ final class UpdateWindowController: NSWindowController, NSWindowDelegate {
                         guard let self, !self.isClosed else { return }
                         guard case .downloading = self.phase else { return }
                         if received >= total {
-                            self.transition(to: .verifying(release, installer), animateResize: false)
+                            self.transition(to: .verifying(release, installer))
                         } else {
                             self.progressIndicator.isIndeterminate = false
                             self.progressIndicator.doubleValue = Double(received) / Double(total)
@@ -639,7 +631,7 @@ final class UpdateWindowController: NSWindowController, NSWindowDelegate {
                 }
                 self.activeArchiveURL = archiveURL
 
-                self.transition(to: .preparing(release, installer), animateResize: false)
+                self.transition(to: .preparing(release, installer))
                 let prepared = try await UpdateDownload.prepareUpdate(
                     archiveURL: archiveURL,
                     installer: installer,
@@ -652,7 +644,7 @@ final class UpdateWindowController: NSWindowController, NSWindowDelegate {
                 }
 
                 self.isBusyInstalling = true
-                self.transition(to: .installing(release, installer), animateResize: false)
+                self.transition(to: .installing(release, installer))
                 if prepared.target.requiresElevation {
                     self.progressDetailLabel.stringValue = self.localized(
                         "请在系统弹窗中验证管理员权限以完成安装…",
@@ -793,16 +785,8 @@ final class UpdateWindowController: NSWindowController, NSWindowDelegate {
     }
 
     @objc private func openReleasePageClicked() {
-        switch phase {
-        case let .available(release):
-            NSWorkspace.shared.open(release.page)
-        case let .failed(context):
-            if let page = context.releasePage {
-                NSWorkspace.shared.open(page)
-            }
-        default:
-            break
-        }
+        guard case let .failed(context) = phase, let page = context.releasePage else { return }
+        NSWorkspace.shared.open(page)
     }
 
     @objc private func openFallbackInstallerClicked() {
