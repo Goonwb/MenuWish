@@ -37,10 +37,6 @@ enum AppIconVariant: String, CaseIterable, Equatable, Sendable {
 
     var resourceName: String { "icon-\(rawValue)" }
 
-    func resourceDirectories(tahoe: Bool) -> [String] {
-        return tahoe ? ["AppIcons/Tahoe", "AppIcons/Sequoia"] : ["AppIcons/Sequoia"]
-    }
-
     func title(isEnglish: Bool) -> String {
         switch self {
         case .classic: return isEnglish ? "Classic Emerald" : "翡翠原版"

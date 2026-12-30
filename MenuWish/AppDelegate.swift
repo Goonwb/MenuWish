@@ -963,7 +963,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         iconVariantCells.append(cell)
         styleIconVariantCell(cell)
 
-        let icon = NSImageView(image: appIcons.image(for: variant))
+        let icon = NSImageView(image: appIcons.image(for: variant, preview: true))
         icon.imageScaling = .scaleProportionallyUpOrDown
         icon.alphaValue = enabled ? 1 : 0.55
         let name = NSTextField(labelWithString: title)

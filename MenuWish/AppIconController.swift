@@ -15,28 +15,58 @@ final class AppIconController {
         if #available(macOS 26, *) { tahoe = true } else { tahoe = false }
     }
 
-    static func loadIcon(at url: URL) -> NSImage? {
-        guard let image = NSImage(contentsOf: url), image.isValid else { return nil }
-        // ImageIO can report lossless JPEG 2000 entries as 1×. The 256 and 512 px
-        // pairs are pixel-identical, so keep one at 1× and restore the other's 2× size.
-        let reps = image.representations
-        for pixels in [256, 512, 1024] {
-            let matches = reps.filter { $0.pixelsWide == pixels }
-            guard let retina = matches.first else { return nil }
-            if matches.allSatisfy({ $0.size.width == CGFloat(pixels) }) {
-                retina.size = NSSize(width: pixels / 2, height: pixels / 2)
+    // One pair per distinct bitmap. Each pair is a lossless WebP base and a
+    // byte-wise difference. The two 32px canvases have different optical margins.
+    static func loadIcon(at url: URL, tahoe: Bool, preview: Bool = false) -> NSImage? {
+        let sizes = [(1024, [512]), (512, [512, 256]), (256, [256, 128]), (128, [128]),
+                     (64, [32]), (32, [16]), (32, [32]), (16, [16])]
+        guard let data = try? Data(contentsOf: url),
+              let pairs = try? PropertyListDecoder().decode([[Data]].self, from: data),
+              pairs.count == sizes.count else { return nil }
+        let icon = NSImage(size: NSSize(width: 512, height: 512))
+        for ((pixels, points), pair) in zip(sizes, pairs) {
+            if preview && pixels != 128 && pixels != 256 { continue }
+            guard pair.count == 2, let bitmap = decode(pair, pixels: pixels, tahoe: tahoe) else { return nil }
+            for size in points {
+                let rep = NSBitmapImageRep(cgImage: bitmap)
+                rep.size = NSSize(width: size, height: size)
+                icon.addRepresentation(rep)
             }
         }
-        image.size = NSSize(width: 512, height: 512)
-        return image
+        return icon
     }
 
-    func image(for variant: AppIconVariant) -> NSImage {
+    private static func decode(_ pair: [Data], pixels: Int, tahoe: Bool) -> CGImage? {
+        func image(_ bytes: Data) -> CGImage? {
+            guard let source = CGImageSourceCreateWithData(bytes as CFData, nil),
+                  let cg = CGImageSourceCreateImageAtIndex(source, 0, nil),
+                  cg.width == pixels, cg.height == pixels, cg.bitsPerComponent == 8,
+                  cg.bitsPerPixel == 32, cg.alphaInfo == .last, cg.bytesPerRow == pixels * 4
+            else { return nil }
+            return cg
+        }
+        guard let base = image(pair[0]) else { return nil }
+        guard tahoe else { return base }
+        guard let colorSpace = base.colorSpace,
+              let a = base.dataProvider?.data, let b = image(pair[1])?.dataProvider?.data,
+              CFDataGetLength(a) == pixels * pixels * 4, CFDataGetLength(b) == CFDataGetLength(a)
+        else { return nil }
+        // Undo the -1 bias used to keep unchanged alpha opaque in the delta.
+        var result = [UInt8](a as Data)
+        let delta = [UInt8](b as Data)
+        for i in result.indices { result[i] = result[i] &+ delta[i] &+ 1 }
+        guard let provider = CGDataProvider(data: Data(result) as CFData) else { return nil }
+        return CGImage(width: pixels, height: pixels, bitsPerComponent: 8, bitsPerPixel: 32,
+                       bytesPerRow: pixels * 4, space: colorSpace,
+                       bitmapInfo: base.bitmapInfo, provider: provider, decode: nil,
+                       shouldInterpolate: true, intent: .defaultIntent)
+    }
+
+    func image(for variant: AppIconVariant, preview: Bool = false) -> NSImage {
         if let image = images[variant] { return image }
-        for directory in variant.resourceDirectories(tahoe: tahoe) {
-            guard let url = bundle.url(forResource: variant.resourceName, withExtension: "icns", subdirectory: directory),
-                  let image = Self.loadIcon(at: url) else { continue }
-            images[variant] = image
+        if let url = bundle.url(forResource: variant.resourceName, withExtension: "bin", subdirectory: "AppIcons"),
+           let image = Self.loadIcon(at: url, tahoe: tahoe, preview: preview) {
+            if !preview { images[variant] = image }
             return image
         }
         return bundle.image(forResource: "AppIcon2026Corners") ?? NSApp.applicationIconImage

@@ -1,5 +1,5 @@
 import AppKit
-import ImageIO
+import CryptoKit
 
 @main
 struct AppKitChecks {
@@ -9,14 +9,9 @@ struct AppKitChecks {
 
     @MainActor static func checkAppIcons(resources: URL) {
         let appIcons = resources.appendingPathComponent("AppIcons")
-        let names = Set(AppIconVariant.allCases.map { $0.resourceName + ".icns" })
-        for directory in ["", "Sequoia", "Tahoe"] {
-            let folder = appIcons.appendingPathComponent(directory)
-            let contents = (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []
-            let expectedFiles: Set<String> = directory.isEmpty ? [] : names
-            require(Set(contents.filter { $0.hasSuffix(".icns") }) == expectedFiles,
-                    "Stale or missing app icons in \(folder.path)")
-        }
+        let names = Set(AppIconVariant.allCases.map { $0.resourceName + ".bin" })
+        let files = (try? FileManager.default.contentsOfDirectory(atPath: appIcons.path)) ?? []
+        require(Set(files.filter { !$0.hasPrefix(".") }) == names, "Missing or stale icon resources")
         // Measure the tile, not the translucent shadow. 16 pt @2x and 32 pt @1x
         // deliberately have the same canvas size but different optical margins.
         let expected = ["16/14", "32/28", "32/26", "64/52", "128/104", "256/206",
@@ -24,22 +19,25 @@ struct AppKitChecks {
         let expectedReps = [16, 32, 128, 256, 512].flatMap { points in
             ["\(points)pt/\(points)px", "\(points)pt/\(2 * points)px"]
         }.sorted()
-        for variant in AppIconVariant.allCases {
+        // Original ICNS RGBA bytes in variant, OS, point-size and scale order.
+        var digest = SHA256()
+        for variant in AppIconVariant.allCases.sorted(by: { $0.rawValue < $1.rawValue }) {
             for tahoe in [false, true] {
-                let directory = variant.resourceDirectories(tahoe: tahoe)[0]
-                let url = resources.appendingPathComponent(directory).appendingPathComponent(variant.resourceName + ".icns")
-                guard let image = AppIconController.loadIcon(at: url),
-                      let source = CGImageSourceCreateWithURL(url as CFURL, nil) else {
+                let url = appIcons.appendingPathComponent(variant.resourceName + ".bin")
+                guard let image = AppIconController.loadIcon(at: url, tahoe: tahoe),
+                      let preview = AppIconController.loadIcon(at: url, tahoe: tahoe, preview: true) else {
                     fatalError("Unreadable icon: \(url.path)")
                 }
-                require(directory == (tahoe ? "AppIcons/Tahoe" : "AppIcons/Sequoia"), "Wrong OS variant")
+                require(preview.representations.map(\.pixelsWide).sorted() == [128, 256, 256],
+                        "Unexpected preview sizes for \(url.path)")
                 let reps = image.representations.map { "\(Int($0.size.width))pt/\($0.pixelsWide)px" }.sorted()
                 require(image.size == NSSize(width: 512, height: 512) && reps == expectedReps,
                         "Wrong 1× or 2× point sizes in \(url.path): \(reps)")
                 var sizes: [String] = []
-                for index in 0..<CGImageSourceGetCount(source) {
-                    guard let icon = CGImageSourceCreateImageAtIndex(source, index, nil),
-                          icon.width == icon.height,
+                let ordered = image.representations.sorted { ($0.size.width, $0.pixelsWide) < ($1.size.width, $1.pixelsWide) }
+                for (index, rep) in ordered.enumerated() {
+                    guard let icon = rep.cgImage(forProposedRect: nil, context: nil, hints: nil),
+                          icon.width == icon.height, let bytes = icon.dataProvider?.data,
                           let context = CGContext(data: nil, width: icon.width, height: icon.height,
                                                  bitsPerComponent: 8, bytesPerRow: icon.width * 4,
                                                  space: CGColorSpaceCreateDeviceRGB(),
@@ -47,6 +45,7 @@ struct AppKitChecks {
                                                             CGImageAlphaInfo.premultipliedLast.rawValue) else {
                         fatalError("Invalid representation \(index) of \(url.lastPathComponent)")
                     }
+                    digest.update(data: bytes as Data)
                     let size = icon.width
                     context.draw(icon, in: CGRect(x: 0, y: 0, width: size, height: size))
                     let pixels = context.data!.assumingMemoryBound(to: UInt8.self)
@@ -60,7 +59,10 @@ struct AppKitChecks {
                 require(sizes.sorted() == expected, "Wrong canvas/body sizes in \(url.path): \(sizes)")
             }
         }
-        print("PASS: both system icon sets have ten centered representations with correct 1×/2× sizes")
+        let actual = digest.finalize().map { String(format: "%02x", $0) }.joined()
+        require(actual == "59bdecec409023431685d891f8d3541b201b5bc1a08b6a9d7d5c03fd961cbaa6",
+                "Decoded icon pixels changed: \(actual)")
+        print("PASS: 160 byte-identical icon representations with centered 1×/2× sizes")
     }
 
     @MainActor static func checkFinderIcon(resources: URL) throws {
@@ -69,7 +71,7 @@ struct AppKitChecks {
         let root = fm.temporaryDirectory.appendingPathComponent(id)
         let app = root.appendingPathComponent("Test.app")
         let contents = app.appendingPathComponent("Contents")
-        let folder = contents.appendingPathComponent("Resources/AppIcons/Sequoia")
+        let folder = contents.appendingPathComponent("Resources/AppIcons")
         let defaults = UserDefaults(suiteName: id)!
         defer {
             defaults.removePersistentDomain(forName: id)
@@ -79,8 +81,8 @@ struct AppKitChecks {
         let info = ["CFBundleIdentifier": id, "CFBundlePackageType": "APPL"]
         try PropertyListEncoder().encode(info).write(to: contents.appendingPathComponent("Info.plist"))
         for variant in [AppIconVariant.classic, .neon, .bloom] {
-            let name = variant.resourceName + ".icns"
-            try fm.copyItem(at: resources.appendingPathComponent("AppIcons/Sequoia/" + name),
+            let name = variant.resourceName + ".bin"
+            try fm.copyItem(at: resources.appendingPathComponent("AppIcons/" + name),
                             to: folder.appendingPathComponent(name))
         }
         let bundle = Bundle(url: app)!

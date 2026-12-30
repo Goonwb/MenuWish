@@ -32,20 +32,22 @@ MenuWish 的星芒标识由一颗主星和两颗小四角星组成。左上方�
 ## 适配方式
 
 - 应用包的默认图标使用 [AppIcon2026Corners.icon](../../MenuWish/AppIcon2026Corners.icon/icon.json)。它保留翡翠原版的原始 PNG，使用图层缩放和位移避开素材自带的透明边距。Xcode 负责生成新系统的图标和旧系统的兼容资源。[Apple 的 Icon Composer 说明](https://developer.apple.com/documentation/xcode/creating-your-app-icon-using-icon-composer)
-- 其余 7 张 `icon-*.png` 是 1254 × 1254 的方形母图，绘制范围铺到四角。运行时预览加载 `MenuWish/Resources/AppIcons` 下的 ICNS。
+- 其余 7 张 `icon-*.png` 是 1254 × 1254 的方形母图，绘制范围铺到四角。应用从 `MenuWish/Resources/AppIcons` 下的 8 个二进制属性列表（`icon-*.bin`）加载原版和变体。
 - `Sequoia` 供 macOS 15 和项目支持的更早版本使用。按 Sequoia 系统应用的实际轮廓与留白校准圆角和投影。
-- `Tahoe` 供 macOS 26 及以上使用。按照 [Apple 的 Icon Composer 制作说明](https://developer.apple.com/documentation/xcode/creating-your-app-icon-using-icon-composer)，从方形图层渲染默认外观，再为 AppKit 添加透明留白。图标是静态渲染。该文件缺失时会回退至 Sequoia 版。
+- `Tahoe` 供 macOS 26 及以上使用。按照 [Apple 的 Icon Composer 制作说明](https://developer.apple.com/documentation/xcode/creating-your-app-icon-using-icon-composer)，从方形图层渲染默认外观，再为 AppKit 添加透明留白。图标是静态渲染。
 - 两套图标以相同的视觉尺寸为目标。依照本项目对系统图标的测量结果，在 1024 像素画布中，主体宽 824 像素，左右各留 100 像素。小尺寸按像素对齐。请勿将整张母图直接设为程序坞图标或重复缩小 ICNS。
-- 每个 ICNS 包含 16、32、128、256 和 512 点的 1× 与 2× 图像。预览页面使用从 ICNS 导出的 PNG。64 点预览由 128 像素图像或更高分辨率图像缩放显示。
-- 导出时，256 像素及以上的图层采用无损 JPEG 2000 压缩，小尺寸沿用 `iconutil` 的原始输出。脚本在写入项目之前逐一比对全部 160 张图的 sRGB 像素和透明度。AppKit 可能把大图层都识别成 1×，加载时由 `AppIconController` 恢复 2× 图层的显示尺寸。
+- 同一款图标的两个系统版本共用一份 Sequoia 底图。导出时按 RGBA 的每个字节计算 `(Tahoe - Sequoia - 1) mod 256`，让相同的透明度编码为 255，避免透明像素丢失颜色。底图和差值都使用无损 WebP。应用用系统 ImageIO 解码，Tahoe 逐字节加回差值与 1。
+- 每个文件保存 8 对位图。256 和 512 像素各存一对，加载时为相同像素指定不同的显示尺寸，恢复 16、32、128、256 和 512 点的 1× 与 2× 图像。两张 32 像素图的留白不同，分别保留。里程碑列表仅需 128 和 256 像素，切换时加载完整图标。
 
 ## 重新导出
 
-在装有 Xcode 26 和 Icon Composer 的 Mac 上，从项目根目录运行以下命令。默认 Xcode 路径为 `/Applications/Xcode.app`，可以通过 `DEVELOPER_DIR` 指定其他 Xcode 的 `Contents/Developer` 目录。
+日常构建直接复制已生成的图标。更新母图时，在装有 Xcode 26 和 Icon Composer 的 Mac 上从项目根目录运行以下命令。可以通过 `DEVELOPER_DIR` 指定 Xcode 的 `Contents/Developer` 目录。Pillow 仅用于离线导出。
 
 ```sh
-xcrun swift Scripts/generate-icon-variants.swift
+python3 -m venv build/icon-venv
+build/icon-venv/bin/python3 -m pip install Pillow==11.3.0
+PATH="$PWD/build/icon-venv/bin:$PATH" xcrun swift Scripts/generate-icon-variants.swift
 ./Scripts/test-features.sh
 ```
 
-导出脚本写入两个系统目录中的 16 个 ICNS，分别包含 `icon-classic.icns` 和 7 个变体。日常构建直接复制图标资源，无需运行导出脚本。图标预览页为本轮导出的快照。
+导出脚本逐字节验证两套 RGBA 数据后才写入项目。`Tests/AppKitChecks.swift` 以原版 ICNS 的 160 个显示规格为基准校验解码结果。只有在有意更换图稿、核对新图后，才应更新测试中的摘要。

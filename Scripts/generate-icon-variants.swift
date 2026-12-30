@@ -170,99 +170,33 @@ func tile(_ art: CGImage, points: Int, scale: Int, tahoe: Bool) throws -> CGImag
     }
 }
 
-// Compare decoded sRGB pixels, including alpha, before publishing any regenerated icons.
-func verifyLossless(_ original: Data, _ compact: Data) throws {
-    guard let before = CGImageSourceCreateWithData(original as CFData, nil),
-          let after = CGImageSourceCreateWithData(compact as CFData, nil),
-          CGImageSourceGetCount(before) == 10, CGImageSourceGetCount(after) == 10
-    else { throw CocoaError(.fileReadCorruptFile) }
-    func pixels(_ source: CGImageSource, _ index: Int) throws -> Data {
-        guard let image = CGImageSourceCreateImageAtIndex(source, index, nil), image.width == image.height
-        else { throw CocoaError(.fileReadCorruptFile) }
-        let rendered = try bitmap(image.width) {
-            $0.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
-        }
-        guard let data = rendered.dataProvider?.data else { throw CocoaError(.fileReadCorruptFile) }
-        return data as Data
-    }
-    for index in 0..<10 {
-        guard try pixels(before, index) == pixels(after, index) else {
-            throw NSError(domain: "MenuWish", code: 1,
-                          userInfo: [NSLocalizedDescriptionKey: "ICNS pixels changed at index \(index)"])
+// Store both systems at matching pixel sizes. The 256 and 512 px Retina tiles
+// share their 1x bitmap. The two 32 px tiles have different optical margins.
+func export(_ base: CGImage, _ modern: CGImage, name: String) throws {
+    let dir = temporary.appendingPathComponent(name)
+    try files.createDirectory(at: dir, withIntermediateDirectories: true)
+    for (index, size) in [(512, 2), (512, 1), (256, 1), (128, 1), (32, 2), (16, 2), (32, 1), (16, 1)].enumerated() {
+        for (style, art) in [base, modern].enumerated() {
+            let image = try tile(art, points: size.0, scale: size.1, tahoe: style == 1)
+            try write(image, to: dir.appendingPathComponent("\(index)-\(style).png"))
         }
     }
-}
-
-// Keep iconutil's small, optically aligned representations. Store only the 256–1024 px
-// entries as lossless JPEG 2000 inside the same ICNS container.
-func compactIcon(_ icon: Data) throws -> Data {
-    func length(_ size: Int) -> Data {
-        withUnsafeBytes(of: UInt32(size).bigEndian) { Data($0) }
-    }
-    guard icon.count >= 8, icon.starts(with: "icns".utf8) else { throw CocoaError(.fileReadCorruptFile) }
-    var result = icon.prefix(8)
-    var offset = 8
-    while offset < icon.count {
-        guard offset + 8 <= icon.count else { throw CocoaError(.fileReadCorruptFile) }
-        let type = icon[offset..<(offset + 4)]
-        let size = icon[(offset + 4)..<(offset + 8)].reduce(0) { $0 * 256 + Int($1) }
-        guard size >= 8, offset + size <= icon.count else { throw CocoaError(.fileReadCorruptFile) }
-        let id = String(decoding: type, as: UTF8.self)
-        if ["ic08", "ic09", "ic10", "ic13", "ic14"].contains(id) {
-            let payload = icon[(offset + 8)..<(offset + size)]
-            let packed = NSMutableData()
-            guard let source = CGImageSourceCreateWithData(payload as CFData, nil),
-                  let image = CGImageSourceCreateImageAtIndex(source, 0, nil),
-                  let dest = CGImageDestinationCreateWithData(packed, "public.jpeg-2000" as CFString, 1, nil)
-            else { throw CocoaError(.fileReadCorruptFile) }
-            CGImageDestinationAddImage(dest, image, [kCGImageDestinationLossyCompressionQuality: 1.0] as CFDictionary)
-            guard CGImageDestinationFinalize(dest) else { throw CocoaError(.fileWriteUnknown) }
-            result.append(type)
-            result.append(length(packed.length + 8))
-            result.append(packed as Data)
-        } else if id != "TOC " { // The optional table of contents would reference the old sizes.
-            result.append(icon[offset..<(offset + size)])
-        }
-        offset += size
-    }
-    result.replaceSubrange(4..<8, with: length(result.count))
-    try verifyLossless(icon, result)
-    return result
-}
-
-func export(_ art: CGImage, name: String, tahoe: Bool) throws -> URL {
-    let folder = temporary.appendingPathComponent(tahoe ? "Tahoe" : "Sequoia")
-    let set = folder.appendingPathComponent(name + ".iconset")
-    try files.createDirectory(at: set, withIntermediateDirectories: true)
-    for points in [16, 32, 128, 256, 512] {
-        for scale in 1...2 {
-            let suffix = scale == 2 ? "@2x" : ""
-            let png = set.appendingPathComponent("icon_\(points)x\(points)\(suffix).png")
-            try write(tile(art, points: points, scale: scale, tahoe: tahoe), to: png)
-        }
-    }
-    let file = folder.appendingPathComponent(name + ".icns")
-    try run(URL(fileURLWithPath: "/usr/bin/iconutil"), ["-c", "icns", set.path, "-o", file.path])
-    try compactIcon(Data(contentsOf: file)).write(to: file, options: .atomic)
-    return file
 }
 
 try files.createDirectory(at: temporary, withIntermediateDirectories: true)
 defer { try? files.removeItem(at: temporary) }
-var outputs = [
-    try export(classicArtwork(), name: "icon-classic", tahoe: false),
-    try export(renderDocument(classicDocument), name: "icon-classic", tahoe: true)
-]
+try export(classicArtwork(), renderDocument(classicDocument), name: "icon-classic")
 for id in variants {
     let name = "icon-" + id
     let source = try read(masters.appendingPathComponent(name + ".png"))
-    outputs.append(try export(source, name: name, tahoe: false))
-    outputs.append(try export(renderTahoe(source, name: name), name: name, tahoe: true))
+    try export(source, renderTahoe(source, name: name), name: name)
 }
-// Publish only after both styles and all icon sizes have rendered successfully.
-for file in outputs {
-    let folder = resources.appendingPathComponent(file.deletingLastPathComponent().lastPathComponent)
-    try files.createDirectory(at: folder, withIntermediateDirectories: true)
-    try Data(contentsOf: file).write(to: folder.appendingPathComponent(file.lastPathComponent), options: .atomic)
+
+try run(URL(fileURLWithPath: "/usr/bin/env"), ["python3", "Scripts/pack-icon-pairs.py", temporary.path])
+try files.createDirectory(at: resources, withIntermediateDirectories: true)
+for id in ["classic"] + variants {
+    let file = "icon-\(id).bin"
+    try Data(contentsOf: temporary.appendingPathComponent(file))
+        .write(to: resources.appendingPathComponent(file), options: .atomic)
 }
-print("Exported \(outputs.count) ICNS files for Sequoia and Tahoe.")
+print("Exported \(variants.count + 1) verified Sequoia/Tahoe icon pairs.")
