@@ -28,7 +28,7 @@ struct AppKitChecks {
                       let preview = AppIconController.loadIcon(at: url, tahoe: tahoe, preview: true) else {
                     fatalError("Unreadable icon: \(url.path)")
                 }
-                require(preview.representations.map(\.pixelsWide).sorted() == [128, 256, 256],
+                require(preview.representations.map(\.pixelsWide).sorted() == [64, 128, 256, 256],
                         "Unexpected preview sizes for \(url.path)")
                 let reps = image.representations.map { "\(Int($0.size.width))pt/\($0.pixelsWide)px" }.sorted()
                 require(image.size == NSSize(width: 512, height: 512) && reps == expectedReps,
@@ -88,7 +88,11 @@ struct AppKitChecks {
         let bundle = Bundle(url: app)!
         let file = app.appendingPathComponent("Icon\r")
         let initial = AppIconController(bundle: bundle, defaults: defaults)
-        initial.apply(.neon, userInitiated: true)
+        let preview = initial.image(for: .neon, preview: true)
+        require(initial.image(for: .neon, preview: true) === preview, "Preview was decoded twice")
+        let full = initial.apply(.neon, userInitiated: true)
+        require(full !== preview && full.representations.count == 10, "Preview used for Finder")
+        require(initial.image(for: .neon, preview: true) === full, "Full image did not replace preview")
         require(!initial.needsRetry && fm.fileExists(atPath: file.path), "Failed to install a custom icon")
         let attributes = try fm.attributesOfItem(atPath: file.path)
         let relaunched = AppIconController(bundle: bundle, defaults: defaults)

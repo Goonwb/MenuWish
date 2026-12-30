@@ -883,7 +883,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             goal.stringValue = isEnglish
                 ? "\(remaining) more \(remaining == 1 ? "use" : "uses") to unlock \(name)"
                 : "再用 \(remaining) 次解锁「\(name)」"
-            reward.image = appIcons.image(for: next)
+            reward.image = appIcons.image(for: next, preview: true)
         } else {
             goal.stringValue = isEnglish ? "Collection complete" : "已集齐全部图标"
             reward.image = NSImage(systemSymbolName: "checkmark.seal.fill", accessibilityDescription: nil)

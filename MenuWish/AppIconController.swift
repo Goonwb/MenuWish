@@ -7,6 +7,7 @@ final class AppIconController {
     private let defaults: UserDefaults
     private let tahoe: Bool
     private var images: [AppIconVariant: NSImage] = [:]
+    private var previews: [AppIconVariant: NSImage] = [:]
     private(set) var needsRetry = false
 
     init(bundle: Bundle = .main, defaults: UserDefaults = .standard) {
@@ -25,7 +26,7 @@ final class AppIconController {
               pairs.count == sizes.count else { return nil }
         let icon = NSImage(size: NSSize(width: 512, height: 512))
         for ((pixels, points), pair) in zip(sizes, pairs) {
-            if preview && pixels != 128 && pixels != 256 { continue }
+            if preview && !(64...256).contains(pixels) { continue }
             guard pair.count == 2, let bitmap = decode(pair, pixels: pixels, tahoe: tahoe) else { return nil }
             for size in points {
                 let rep = NSBitmapImageRep(cgImage: bitmap)
@@ -64,9 +65,15 @@ final class AppIconController {
 
     func image(for variant: AppIconVariant, preview: Bool = false) -> NSImage {
         if let image = images[variant] { return image }
+        if preview, let image = previews[variant] { return image }
         if let url = bundle.url(forResource: variant.resourceName, withExtension: "bin", subdirectory: "AppIcons"),
            let image = Self.loadIcon(at: url, tahoe: tahoe, preview: preview) {
-            if !preview { images[variant] = image }
+            if preview {
+                previews[variant] = image
+            } else {
+                images[variant] = image
+                previews[variant] = nil
+            }
             return image
         }
         return bundle.image(forResource: "AppIcon2026Corners") ?? NSApp.applicationIconImage
