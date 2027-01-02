@@ -1,0 +1,15 @@
+<?xml version="1.0"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 400" width="1024" height="1024" role="img" aria-label="MenuWish">
+  <defs><linearGradient id="item-base" x1="0.37" y1="0" x2="0.59" y2="1">
+      <stop offset="0" stop-color="#9cec7e" stop-opacity="1"/>
+      <stop offset="0.51" stop-color="#72d66e" stop-opacity="1"/>
+      <stop offset="1" stop-color="#29b95c" stop-opacity="1"/>
+    </linearGradient>
+    <radialGradient id="item-halo" cx="0.47" cy="0.36" r="0.68">
+      <stop offset="0" stop-color="#9cec7e" stop-opacity="0.35"/>
+      <stop offset="1" stop-color="#9cec7e" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <rect width="400" height="400" fill="url(#item-base)"/>
+  <rect width="400" height="400" fill="url(#item-halo)"/>
+  </svg>

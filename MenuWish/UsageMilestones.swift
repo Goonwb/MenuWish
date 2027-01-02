@@ -1,37 +1,16 @@
 import Foundation
 
-enum AppIconVariant: String, CaseIterable, Equatable, Sendable {
-    case classic
-    case neon = "A3"
-    case retro = "A4"
-    case starlight = "C1"
-    case bloom = "F1"
-    case dew = "F4"
-    case ladybug = "F2"
-    case reflection = "C5"
+enum AppIconVariant: String, CaseIterable, Sendable {
+    case green, orange, blue, purple, pink
 
-    // Translate saved names only. Eligibility always follows the current thresholds.
+    // Carry older selections over to the closest available color.
     static func restored(from id: String) -> Self {
         switch id {
-        case "ocean", "A2", "A5", "E5": return .neon
-        case "sunset": return .retro
-        case "violet", "C4": return .starlight
-        case "obsidian", "E4": return .dew
-        case "gold": return .reflection
-        default: return Self(rawValue: id) ?? .classic
-        }
-    }
-
-    var unlockThreshold: Int {
-        switch self {
-        case .classic: return 0
-        case .neon: return 5
-        case .retro: return 20
-        case .starlight: return 50
-        case .bloom: return 100
-        case .dew: return 200
-        case .ladybug: return 500
-        case .reflection: return 1000
+        case "A3", "A4", "sunset", "gold": .orange
+        case "C1", "ocean", "A2", "A5", "E5": .blue
+        case "C5", "violet", "C4", "obsidian", "E4": .purple
+        case "F1", "F2": .pink
+        default: Self(rawValue: id) ?? .green
         }
     }
 
@@ -39,14 +18,21 @@ enum AppIconVariant: String, CaseIterable, Equatable, Sendable {
 
     func title(isEnglish: Bool) -> String {
         switch self {
-        case .classic: return isEnglish ? "Classic Emerald" : "翡翠原版"
-        case .neon: return isEnglish ? "Neon Click" : "荧光特写"
-        case .retro: return isEnglish ? "Retro Cream" : "奶油方鼠"
-        case .starlight: return isEnglish ? "Star Chaser" : "追星"
-        case .bloom: return isEnglish ? "Bloom" : "花蕊"
-        case .dew: return isEnglish ? "Dewdrop" : "叶上露珠"
-        case .ladybug: return isEnglish ? "Ladybug" : "瓢虫"
-        case .reflection: return isEnglish ? "Star Reflection" : "星河倒影"
+        case .green: isEnglish ? "Green Apple" : "青苹果"
+        case .orange: isEnglish ? "Tangerine" : "柑橘"
+        case .blue: isEnglish ? "Sky" : "晴空"
+        case .purple: isEnglish ? "Wisteria" : "紫藤"
+        case .pink: isEnglish ? "Peach" : "蜜桃"
+        }
+    }
+
+    var unlockThreshold: Int {
+        switch self {
+        case .green: return 0
+        case .orange: return 5
+        case .blue: return 20
+        case .purple: return 50
+        case .pink: return 100
         }
     }
 
@@ -72,7 +58,7 @@ final class UsageMilestoneStore {
         var absorbedExtensionCopyCount: Int = 0
         var lastSeenExtensionCopyCount: Int = 0
         var daily: [Int: Int] = [:]
-        var selectedIconID: String = AppIconVariant.classic.rawValue
+        var selectedIconID: String = AppIconVariant.green.rawValue
         var lastLaunchedVersion: String? = nil
         var pendingWelcomeVersion: String? = nil
         var dismissedWelcomeVersion: String? = nil
@@ -111,7 +97,7 @@ final class UsageMilestoneStore {
             lastSeenExtensionCopyCount = max(0, try container.decodeIfPresent(Int.self, forKey: .lastSeenExtensionCopyCount) ?? 0)
             daily = (try? container.decode([Int: Int].self, forKey: .daily)) ?? [:]
             let savedID = try container.decodeIfPresent(String.self, forKey: .selectedIconID)
-            selectedIconID = AppIconVariant.restored(from: savedID ?? AppIconVariant.classic.rawValue).rawValue
+            selectedIconID = AppIconVariant.restored(from: savedID ?? AppIconVariant.green.rawValue).rawValue
             lastLaunchedVersion = try container.decodeIfPresent(String.self, forKey: .lastLaunchedVersion)
             pendingWelcomeVersion = try container.decodeIfPresent(String.self, forKey: .pendingWelcomeVersion)
             dismissedWelcomeVersion = try container.decodeIfPresent(String.self, forKey: .dismissedWelcomeVersion)
@@ -163,7 +149,7 @@ final class UsageMilestoneStore {
     var selectedIconVariant: AppIconVariant {
         guard let variant = AppIconVariant(rawValue: snapshot.selectedIconID),
               canSelectIcon(variant) else {
-            return .classic
+            return .green
         }
         return variant
     }

@@ -1,19 +1,49 @@
 {
-  "fill": { "solid": "srgb:0.00000,0.30588,0.23137,1.00000" },
+  "fill": {
+    "solid": "srgb:0.45098,0.83922,0.43137,1.00000"
+  },
   "groups": [
     {
-      "name": "Classic Emerald",
+      "name": "Mouse",
       "layers": [
         {
+          "image-name": "Mouse.png",
           "name": "MenuWish",
-          "image-name": "MenuWish-source.png",
-          "glass": false,
-          "position": { "scale": 1.28, "translation-in-points": [-3, 6] }
+          "glass": false
         }
       ],
-      "shadow": { "kind": "neutral", "opacity": 0.0 },
-      "translucency": { "enabled": false, "value": 0.5 }
+      "shadow": {
+        "kind": "neutral",
+        "opacity": 0
+      },
+      "translucency": {
+        "enabled": false,
+        "value": 0.5
+      }
+    },
+    {
+      "name": "Background",
+      "layers": [
+        {
+          "image-name": "Background.svg",
+          "name": "Gradient",
+          "glass": false
+        }
+      ],
+      "shadow": {
+        "kind": "neutral",
+        "opacity": 0
+      },
+      "translucency": {
+        "enabled": false,
+        "value": 0.5
+      }
     }
   ],
-  "supported-platforms": { "squares": "shared", "circles": ["watchOS"] }
+  "supported-platforms": {
+    "squares": "shared",
+    "circles": [
+      "watchOS"
+    ]
+  }
 }

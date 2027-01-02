@@ -485,6 +485,7 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon2026Corners;
 				ASSETCATALOG_COMPILER_OPTIMIZATION = space;
+				ASSETCATALOG_EXEC = "$(SRCROOT)/Scripts/actool";
 				CODE_SIGN_IDENTITY = "Apple Development: awubo1999@gmail.com (U3L95K5S84)";
 				CODE_SIGN_STYLE = Manual;
 				COMBINE_HIDPI_IMAGES = YES;
@@ -511,6 +512,7 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon2026Corners;
 				ASSETCATALOG_COMPILER_OPTIMIZATION = space;
+				ASSETCATALOG_EXEC = "$(SRCROOT)/Scripts/actool";
 				CODE_SIGN_IDENTITY = "Apple Development: awubo1999@gmail.com (U3L95K5S84)";
 				CODE_SIGN_STYLE = Manual;
 				COMBINE_HIDPI_IMAGES = YES;

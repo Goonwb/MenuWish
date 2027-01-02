@@ -1,0 +1,154 @@
+#!/usr/bin/python3
+"""Compile MenuWish's layered and classic icons before signing.
+
+Xcode identifies this tool by basename. Keep it named actool and delegate to
+the selected Xcode for both catalog builds, symbol generation and versioning.
+"""
+import os
+from pathlib import Path
+import shutil
+from struct import iter_unpack, pack, pack_into, unpack_from
+import subprocess
+import sys
+import tempfile
+
+
+def check(ok):
+    if not ok:
+        raise ValueError("Unsupported asset catalog layout. Check the Xcode version and app icon sets.")
+
+
+class Catalog:
+    """Read only the single-leaf BOM tables used by this project's Assets.car."""
+    def __init__(self, path):
+        data = path.read_bytes()
+        magic, version, count, index, length, names, size = unpack_from(">8s6I", data)
+        check((magic, version) == (b"BOMStore", 1))
+        self.header = data[:512]
+        self.names = data[names:names + size]
+        self.index = bytearray(data[index:index + length])
+        self.blocks = [None]  # Block numbers start at 1.
+        for start, length in iter_unpack(">II", self.index[12:12 + count * 8]):
+            check(start >= 512 and length and start + length <= names)
+            self.blocks.append(data[start:start + length])
+        self.ids = {}
+        pos = 4
+        for _ in range(unpack_from(">I", self.names)[0]):
+            block, n = unpack_from(">IB", self.names, pos)
+            pos += 5
+            self.ids[self.names[pos:pos + n].decode()] = block
+            pos += n
+
+    def __getitem__(self, name):
+        return self.blocks[self.ids[name]]
+
+    def entries(self, name):
+        tree = self[name]
+        node = self.blocks[unpack_from(">I", tree, 8)[0]]
+        leaf, n, left, right = unpack_from(">HHII", node)
+        check(tree.startswith(b"tree") and (leaf, left, right) == (1, 0, 0))
+        return iter_unpack(">II", node[12:12 + n * 8])
+
+    def images(self):
+        rows = {self.blocks[k]: (v, k) for v, k in self.entries("RENDITIONS")}
+        check(list(rows) == sorted(rows) and all(len(k) == 18 for k in rows))
+        return rows
+
+    def set_images(self, images):
+        # One reference per rendition, followed by a sorted copy of its key.
+        tree = bytearray(self["RENDITIONS"])
+        root, page_size = unpack_from(">II", tree, 8)
+        keys = sorted(images)
+        n = len(keys)
+        check(tree[24:26] == b"\x12\x00" and 16 + 8 * n <= page_size)
+        refs = b"".join(pack(">II", *images[k]) for k in keys)
+        page = pack(">HHII", 1, n, 0, 0) + refs + bytes(4) + b"".join(keys)
+        self.blocks[root] = page.ljust(page_size + n * 18, b"\0")
+        pack_into(">I", tree, 16, n)
+        self.blocks[self.ids["RENDITIONS"]] = tree
+        header = bytearray(self["CARHEADER"])
+        pack_into("<I", header, 16, n)
+        self.blocks[self.ids["CARHEADER"]] = header
+
+    def encode(self):
+        # Reclaim the old bitmaps' space without renumbering any other block.
+        result = bytearray(self.header)
+
+        def append(data):
+            offset = len(result)
+            result.extend(data)
+            result.extend(bytes(-len(result) % 16))
+            return offset
+
+        check(len(self.blocks) <= unpack_from(">I", self.index)[0])
+        for i, block in enumerate(self.blocks[1:], 1):
+            pack_into(">II", self.index, 4 + i * 8, append(block), len(block))
+        names = append(self.names)
+        pack_into(">4I", result, 12, len(self.blocks) - 1, len(result), len(self.index), names)
+        return result + self.index
+
+
+def combine(glass, classic):
+    # The two actool runs have the same assets except for the .icon input.
+    # Use the classic size map, bitmaps and packed small icons. Keep every
+    # Composer-only record, including the layers and their appearance IDs.
+    # In this key format the fourth UInt16 identifies the rendition kind.
+    check(glass["KEYFORMAT"] == classic["KEYFORMAT"] and glass["KEYFORMAT"][24:28] == pack("<I", 2))
+    images, source = glass.images(), classic.images()
+
+    def keys(rows, kind):
+        return {key for key in rows if unpack_from("<H", key, 6)[0] == kind}
+
+    check(keys(images, 245))  # IconImageStack
+    size_maps = keys(source, 218)
+    check(len(size_maps) == 1 and keys(images, 218) == size_maps)
+    check(len(keys(source, 220)) == 10)  # 5 point sizes at 1x and 2x
+    spare = [images.pop(k) for k in sorted(keys(images, 220) - source.keys())]
+    for key, (value, _) in source.items():
+        if key not in images:
+            if not spare:
+                n = len(glass.blocks)
+                glass.blocks.extend([None, None])
+                spare.append((n, n + 1))
+            images[key] = spare.pop()
+        v, k = images[key]
+        glass.blocks[v], glass.blocks[k] = classic.blocks[value], key
+    check(not spare)
+    glass.set_images(images)
+    bitmap_ids = {key: v for v, key in glass.entries("BITMAPKEYS")}
+    for v, key in classic.entries("BITMAPKEYS"):
+        glass.blocks[bitmap_ids[key]] = classic.blocks[v]
+    return glass.encode()
+
+
+def main(args):
+    tool = ["/usr/bin/xcrun", "actool"]
+    icon = next((a for a in args if a.endswith(".icon")), None)
+    if not icon or "--compile" not in args or any(a.startswith("--generate-") for a in args):
+        os.execv(tool[0], tool + args)
+
+    subprocess.run(tool + args, check=True)
+    output = Path(args[args.index("--compile") + 1])
+    with tempfile.TemporaryDirectory() as tmp:
+        # Preserve Xcode's primary Info.plist and dependency tracking.
+        args.remove(icon)
+        for flag in ("--compile", "--output-partial-info-plist", "--export-dependency-info"):
+            if flag in args:
+                i = args.index(flag) + 1
+                args[i] = tmp if flag == "--compile" else str(Path(tmp) / Path(args[i]).name)
+        subprocess.run(tool + args, check=True, stdout=subprocess.DEVNULL)
+        classic = Path(tmp) / "Assets.car"
+        combined = Path(tmp) / "Combined.car"
+        combined.write_bytes(combine(Catalog(output / classic.name), Catalog(classic)))
+        # Xcode's assetutil understands IconImageStack even on a macOS 15 host.
+        status = subprocess.run(["/usr/bin/xcrun", "--sdk", "iphoneos", "assetutil", "-Z", combined],
+                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        if status.returncode:
+            sys.exit("error: Invalid merged icon catalog. " + status.stdout)
+        shutil.copyfile(combined, output / classic.name)
+        icns = Path(icon).with_suffix(".icns").name
+        shutil.copyfile(Path(tmp) / icns, output / icns)
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])

@@ -5,12 +5,12 @@ import UniformTypeIdentifiers
 
 // Run from the project root with Xcode 26. This is an offline export, never an app build phase.
 let root = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
-let masters = root.appendingPathComponent("Design/AppIconVariants")
+let catalog = root.appendingPathComponent("MenuWish/Assets.xcassets/AppIcon2026Corners.appiconset")
 let resources = root.appendingPathComponent("MenuWish/Resources/AppIcons")
 let classicDocument = root.appendingPathComponent("MenuWish/AppIcon2026Corners.icon")
 let files = FileManager.default
 let temporary = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-let variants = ["A3", "A4", "C1", "C5", "F1", "F2", "F4"]
+let variants = ["green", "orange", "blue", "purple", "pink"]
 let developer = ProcessInfo.processInfo.environment["DEVELOPER_DIR"] ?? "/Applications/Xcode.app/Contents/Developer"
 let composer = URL(fileURLWithPath: developer).deletingLastPathComponent()
     .appendingPathComponent("Applications/Icon Composer.app/Contents/Executables/ictool")
@@ -58,69 +58,12 @@ func bitmap(_ size: Int, draw: (CGContext) -> Void) throws -> CGImage {
 
 // Icon Composer exports an edge-to-edge display image. Preserve its alpha, lighting and
 // enclosure. The dynamic Dock tile still needs the transparent margin used by AppKit.
-func renderTahoe(_ image: CGImage, name: String) throws -> CGImage {
-    let document = temporary.appendingPathComponent(name + ".icon")
-    let assets = document.appendingPathComponent("Assets")
-    try files.createDirectory(at: assets, withIntermediateDirectories: true)
-    let layer = try bitmap(1024) { $0.draw(image, in: CGRect(x: 0, y: 0, width: 1024, height: 1024)) }
-    try write(layer, to: assets.appendingPathComponent("Artwork.png"))
-    let json = """
-    {
-      "fill": { "solid": "srgb:0.50000,0.50000,0.50000,1.00000" },
-      "groups": [{
-        "layers": [{ "name": "Artwork", "image-name": "Artwork.png", "glass": false }],
-        "shadow": { "kind": "neutral", "opacity": 0.0 },
-        "translucency": { "enabled": false, "value": 0.5 }
-      }],
-      "supported-platforms": { "squares": "shared", "circles": ["watchOS"] }
-    }
-    """
-    try Data(json.utf8).write(to: document.appendingPathComponent("icon.json"))
-    return try renderDocument(document)
-}
-
 func renderDocument(_ document: URL) throws -> CGImage {
-    let png = temporary.appendingPathComponent(document.deletingPathExtension().lastPathComponent + ".png")
+    let png = temporary.appendingPathComponent("modern.png")
+    if files.fileExists(atPath: png.path) { try files.removeItem(at: png) }
     try run(composer, [document.path, "--export-image", "--output-file", png.path, "--platform", "macOS",
                        "--rendition", "Default", "--width", "1024", "--height", "1024", "--scale", "1"])
     return try read(png)
-}
-
-// Classic Emerald already includes padding in its original PNG. Use the same framing as
-// the Xcode document before applying Sequoia's mask, so the margin is added only once.
-func classicArtwork() throws -> CGImage {
-    struct Document: Decodable {
-        struct Group: Decodable {
-            struct Layer: Decodable {
-                struct Position: Decodable {
-                    let scale: CGFloat
-                    let translation: [CGFloat]
-                    enum CodingKeys: String, CodingKey {
-                        case scale, translation = "translation-in-points"
-                    }
-                }
-                let position: Position
-                let image: String
-                enum CodingKeys: String, CodingKey {
-                    case position, image = "image-name"
-                }
-            }
-            let layers: [Layer]
-        }
-        let groups: [Group]
-    }
-    let json = try Data(contentsOf: classicDocument.appendingPathComponent("icon.json"))
-    let document = try JSONDecoder().decode(Document.self, from: json)
-    guard document.groups.count == 1, document.groups[0].layers.count == 1,
-          let layer = document.groups.first?.layers.first, layer.position.translation.count == 2
-    else { throw CocoaError(.fileReadCorruptFile) }
-    let image = try read(classicDocument.appendingPathComponent("Assets/" + layer.image))
-    let side = 1024 * layer.position.scale
-    let origin = (1024 - side) / 2
-    let offset = layer.position.translation
-    return try bitmap(1024) {
-        $0.draw(image, in: CGRect(x: origin + offset[0], y: origin - offset[1], width: side, height: side))
-    }
 }
 
 // One smooth cubic at each corner, fitted to the Sequoia rounded-square silhouette.
@@ -172,11 +115,12 @@ func tile(_ art: CGImage, points: Int, scale: Int, tahoe: Bool) throws -> CGImag
 
 // Store both systems at matching pixel sizes. The 256 and 512 px Retina tiles
 // share their 1x bitmap. The two 32 px tiles have different optical margins.
-func export(_ base: CGImage, _ modern: CGImage, name: String) throws {
+let tiles = [(512, 2), (512, 1), (256, 1), (128, 1), (32, 2), (16, 2), (32, 1), (16, 1)]
+func export(_ styles: [CGImage], name: String) throws {
     let dir = temporary.appendingPathComponent(name)
     try files.createDirectory(at: dir, withIntermediateDirectories: true)
-    for (index, size) in [(512, 2), (512, 1), (256, 1), (128, 1), (32, 2), (16, 2), (32, 1), (16, 1)].enumerated() {
-        for (style, art) in [base, modern].enumerated() {
+    for (index, size) in tiles.enumerated() {
+        for (style, art) in styles.enumerated() {
             let image = try tile(art, points: size.0, scale: size.1, tahoe: style == 1)
             try write(image, to: dir.appendingPathComponent("\(index)-\(style).png"))
         }
@@ -185,18 +129,31 @@ func export(_ base: CGImage, _ modern: CGImage, name: String) throws {
 
 try files.createDirectory(at: temporary, withIntermediateDirectories: true)
 defer { try? files.removeItem(at: temporary) }
-try export(classicArtwork(), renderDocument(classicDocument), name: "icon-classic")
+let env = URL(fileURLWithPath: "/usr/bin/env")
+try run(env, ["node", "Scripts/render-icon.cjs", temporary.path])
 for id in variants {
-    let name = "icon-" + id
-    let source = try read(masters.appendingPathComponent(name + ".png"))
-    try export(source, renderTahoe(source, name: name), name: name)
+    let document = temporary.appendingPathComponent(id + ".icon")
+    let artwork = try read(temporary.appendingPathComponent(id + ".png"))
+    // Xcode compiles the green Composer document directly.
+    let styles = id == "green" ? [artwork] : [artwork, try renderDocument(document)]
+    try export(styles, name: "icon-" + id)
 }
+try run(env, ["python3", "Scripts/pack-icon-pairs.py", temporary.path])
 
-try run(URL(fileURLWithPath: "/usr/bin/env"), ["python3", "Scripts/pack-icon-pairs.py", temporary.path])
-try files.createDirectory(at: resources, withIntermediateDirectories: true)
-for id in ["classic"] + variants {
-    let file = "icon-\(id).bin"
-    try Data(contentsOf: temporary.appendingPathComponent(file))
-        .write(to: resources.appendingPathComponent(file), options: .atomic)
+func install(_ from: String, _ to: URL) throws {
+    try Data(contentsOf: temporary.appendingPathComponent(from)).write(to: to, options: .atomic)
 }
-print("Exported \(variants.count + 1) verified Sequoia/Tahoe icon pairs.")
+for layer in ["Background.svg", "Mouse.png"] {
+    try install("green.icon/Assets/" + layer, classicDocument.appendingPathComponent("Assets/" + layer))
+}
+for (index, (points, scale)) in tiles.enumerated() {
+    let suffix = scale == 2 ? "@2x" : ""
+    try install("icon-green/\(index)-0.png", catalog.appendingPathComponent("icon_\(points)x\(points)\(suffix).png"))
+}
+try install("icon-green/2-0.png", root.appendingPathComponent("docs/images/menuwish-icon.png"))
+try files.createDirectory(at: resources, withIntermediateDirectories: true)
+for id in variants where id != "green" {
+    let file = "icon-\(id).bin"
+    try install(file, resources.appendingPathComponent(file))
+}
+print("Exported \(variants.count) verified Sequoia and macOS 26+ icon pairs.")

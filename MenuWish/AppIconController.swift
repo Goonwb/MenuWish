@@ -16,18 +16,30 @@ final class AppIconController {
         if #available(macOS 26, *) { tahoe = true } else { tahoe = false }
     }
 
-    // One pair per distinct bitmap. Each pair is a lossless WebP base and a
-    // byte-wise difference. The two 32px canvases have different optical margins.
-    static func loadIcon(at url: URL, tahoe: Bool, preview: Bool = false) -> NSImage? {
+    // 16 pt @2x and 32 pt @1x have different optical margins on the same 32 px canvas.
+    static func loadIcon(at url: URL, tahoe: Bool, preview: Bool = false,
+                         reusing cachedPreview: NSImage? = nil) -> NSImage? {
         let sizes = [(1024, [512]), (512, [512, 256]), (256, [256, 128]), (128, [128]),
                      (64, [32]), (32, [16]), (32, [32]), (16, [16])]
-        guard let data = try? Data(contentsOf: url),
+        guard let data = try? Data(contentsOf: url, options: .mappedIfSafe),
               let pairs = try? PropertyListDecoder().decode([[Data]].self, from: data),
               pairs.count == sizes.count else { return nil }
         let icon = NSImage(size: NSSize(width: 512, height: 512))
         for ((pixels, points), pair) in zip(sizes, pairs) {
-            if preview && !(64...256).contains(pixels) { continue }
-            guard pair.count == 2, let bitmap = decode(pair, pixels: pixels, tahoe: tahoe) else { return nil }
+            let previewSize = (64...256).contains(pixels)
+            if preview && !previewSize { continue }
+            // The settings view still owns the preview. Share its bitmaps without mutating it.
+            if previewSize, let cachedPreview {
+                let reps = cachedPreview.representations.filter { $0.pixelsWide == pixels }
+                if reps.count == points.count {
+                    icon.addRepresentations(reps)
+                    continue
+                }
+            }
+            guard pair.count == 2,
+                  let source = CGImageSourceCreateWithData(pair[tahoe ? 1 : 0] as CFData, nil),
+                  let bitmap = CGImageSourceCreateImageAtIndex(source, 0, nil),
+                  bitmap.width == pixels, bitmap.height == pixels else { return nil }
             for size in points {
                 let rep = NSBitmapImageRep(cgImage: bitmap)
                 rep.size = NSSize(width: size, height: size)
@@ -37,37 +49,17 @@ final class AppIconController {
         return icon
     }
 
-    private static func decode(_ pair: [Data], pixels: Int, tahoe: Bool) -> CGImage? {
-        func image(_ bytes: Data) -> CGImage? {
-            guard let source = CGImageSourceCreateWithData(bytes as CFData, nil),
-                  let cg = CGImageSourceCreateImageAtIndex(source, 0, nil),
-                  cg.width == pixels, cg.height == pixels, cg.bitsPerComponent == 8,
-                  cg.bitsPerPixel == 32, cg.alphaInfo == .last, cg.bytesPerRow == pixels * 4
-            else { return nil }
-            return cg
-        }
-        guard let base = image(pair[0]) else { return nil }
-        guard tahoe else { return base }
-        guard let colorSpace = base.colorSpace,
-              let a = base.dataProvider?.data, let b = image(pair[1])?.dataProvider?.data,
-              CFDataGetLength(a) == pixels * pixels * 4, CFDataGetLength(b) == CFDataGetLength(a)
-        else { return nil }
-        // Undo the -1 bias used to keep unchanged alpha opaque in the delta.
-        var result = [UInt8](a as Data)
-        let delta = [UInt8](b as Data)
-        for i in result.indices { result[i] = result[i] &+ delta[i] &+ 1 }
-        guard let provider = CGDataProvider(data: Data(result) as CFData) else { return nil }
-        return CGImage(width: pixels, height: pixels, bitsPerComponent: 8, bitsPerPixel: 32,
-                       bytesPerRow: pixels * 4, space: colorSpace,
-                       bitmapInfo: base.bitmapInfo, provider: provider, decode: nil,
-                       shouldInterpolate: true, intent: .defaultIntent)
-    }
-
     func image(for variant: AppIconVariant, preview: Bool = false) -> NSImage {
         if let image = images[variant] { return image }
+        // The catalog contains both the native icon stack and the classic green sizes.
+        if variant == .green {
+            let image: NSImage = bundle.image(forResource: "AppIcon2026Corners") ?? NSApp.applicationIconImage
+            images[variant] = image
+            return image
+        }
         if preview, let image = previews[variant] { return image }
         if let url = bundle.url(forResource: variant.resourceName, withExtension: "bin", subdirectory: "AppIcons"),
-           let image = Self.loadIcon(at: url, tahoe: tahoe, preview: preview) {
+           let image = Self.loadIcon(at: url, tahoe: tahoe, preview: preview, reusing: previews[variant]) {
             if preview {
                 previews[variant] = image
             } else {
@@ -76,22 +68,22 @@ final class AppIconController {
             }
             return image
         }
-        return bundle.image(forResource: "AppIcon2026Corners") ?? NSApp.applicationIconImage
+        return image(for: .green)
     }
 
     @discardableResult
     func apply(_ variant: AppIconVariant, userInitiated: Bool = false) -> NSImage {
         let icon = image(for: variant)
         needsRetry = !syncFinderIcon(variant, userInitiated: userInitiated)
-        // On a live reset the Dock may still have the previous Finder icon cached.
-        NSApp.applicationIconImage = variant == .classic && !userInitiated && !needsRetry ? nil : icon
+        // Restore system rendering on 26+. Older Docks may cache the previous Finder icon on a live reset.
+        let restoreDefault = variant == .green && !needsRetry && (tahoe || !userInitiated)
+        NSApp.applicationIconImage = restoreDefault ? nil : icon
         return icon
     }
 
     private func syncFinderIcon(_ variant: AppIconVariant, userInitiated: Bool) -> Bool {
         let app = bundle.bundleURL
-        // Xcode products must remain clean inputs for signing and distribution.
-        guard app.pathExtension == "app", !app.path.contains("/Build/Products/") else { return false }
+        guard app.pathExtension == "app" else { return false }
         let custom = app.appendingPathComponent("Icon\r")
         let key = "MenuWish.finderIcon"
         let selection = variant.rawValue + (tahoe ? "-26" : "-15")
@@ -104,16 +96,18 @@ final class AppIconController {
             let previous = defaults.dictionary(forKey: key)
             if !userInitiated, previous?["date"] as? Date != date { return false }
             if !userInitiated, previous?["id"] as? String == selection { return true }
-        } else if variant == .classic {
+        } else if variant == .green {
             return true
         }
 
+        // Xcode products must remain clean inputs for signing and distribution.
+        guard !app.path.contains("/Build/Products/") else { return false }
         let image = images[variant]
-        guard variant == .classic || image != nil, manager.isWritableFile(atPath: app.path),
-              NSWorkspace.shared.setIcon(variant == .classic ? nil : image, forFile: app.path, options: []) else {
+        guard variant == .green || image != nil, manager.isWritableFile(atPath: app.path),
+              NSWorkspace.shared.setIcon(variant == .green ? nil : image, forFile: app.path, options: []) else {
             return false
         }
-        if let date = modificationDate(), variant != .classic {
+        if let date = modificationDate(), variant != .green {
             defaults.set(["id": selection, "date": date], forKey: key)
         } else {
             defaults.removeObject(forKey: key)

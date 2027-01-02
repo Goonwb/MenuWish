@@ -7,9 +7,41 @@ struct AppKitChecks {
         precondition(value(), message)
     }
 
-    @MainActor static func checkAppIcons(resources: URL) {
+    @MainActor static func checkAppIcons(resources: URL) throws {
+        func bitmap(at url: URL) -> NSBitmapImageRep? {
+            guard let data = try? Data(contentsOf: url) else { return nil }
+            return NSBitmapImageRep(data: data)
+        }
+        let project = resources.deletingLastPathComponent()
+        let catalog = project.appendingPathComponent("Assets.xcassets/AppIcon2026Corners.appiconset")
+        struct Catalog: Decodable {
+            let images: [[String: String]]
+        }
+        let manifest = try Data(contentsOf: catalog.appendingPathComponent("Contents.json"))
+        let slots = try JSONDecoder().decode(Catalog.self, from: manifest).images
+        require(slots.count == 10, "Expected ten macOS icon slots")
+        require(Set(slots.compactMap { $0["filename"] }).count == 8, "Expected eight distinct default tiles")
+        for points in [16, 32, 128, 256, 512] {
+            for scale in [1, 2] {
+                let slot = slots.first {
+                    $0["idiom"] == "mac" && $0["size"] == "\(points)x\(points)" && $0["scale"] == "\(scale)x"
+                }
+                guard let file = slot?["filename"] else { fatalError("Missing \(points)pt @\(scale)x icon") }
+                let url = catalog.appendingPathComponent(file)
+                guard let bitmap = bitmap(at: url),
+                      bitmap.pixelsWide == points * scale, bitmap.pixelsHigh == points * scale,
+                      bitmap.hasAlpha else { fatalError("Missing default icon size: \(url.path)") }
+            }
+        }
+        let layers = project.appendingPathComponent("AppIcon2026Corners.icon/Assets")
+        let mouse = bitmap(at: layers.appendingPathComponent("Mouse.png"))
+        require(mouse?.pixelsWide == 1024 && mouse?.pixelsHigh == 1024 && mouse?.hasAlpha == true,
+                "Missing full-size mouse layer")
+        require(NSImage(contentsOf: layers.appendingPathComponent("Background.svg")) != nil,
+                "Unreadable vector background")
         let appIcons = resources.appendingPathComponent("AppIcons")
-        let names = Set(AppIconVariant.allCases.map { $0.resourceName + ".bin" })
+        let colors = AppIconVariant.allCases.filter { $0 != .green }
+        let names = Set(colors.map { $0.resourceName + ".bin" })
         let files = (try? FileManager.default.contentsOfDirectory(atPath: appIcons.path)) ?? []
         require(Set(files.filter { !$0.hasPrefix(".") }) == names, "Missing or stale icon resources")
         // Measure the tile, not the translucent shadow. 16 pt @2x and 32 pt @1x
@@ -19,17 +51,19 @@ struct AppKitChecks {
         let expectedReps = [16, 32, 128, 256, 512].flatMap { points in
             ["\(points)pt/\(points)px", "\(points)pt/\(2 * points)px"]
         }.sorted()
-        // Original ICNS RGBA bytes in variant, OS, point-size and scale order.
+        // Approved RGBA bytes in variant, OS, point-size and scale order.
         var digest = SHA256()
-        for variant in AppIconVariant.allCases.sorted(by: { $0.rawValue < $1.rawValue }) {
+        for variant in colors.sorted(by: { $0.rawValue < $1.rawValue }) {
             for tahoe in [false, true] {
                 let url = appIcons.appendingPathComponent(variant.resourceName + ".bin")
                 guard let image = AppIconController.loadIcon(at: url, tahoe: tahoe),
-                      let preview = AppIconController.loadIcon(at: url, tahoe: tahoe, preview: true) else {
+                      let preview = AppIconController.loadIcon(at: url, tahoe: tahoe, preview: true),
+                      let selected = AppIconController.loadIcon(at: url, tahoe: tahoe, reusing: preview) else {
                     fatalError("Unreadable icon: \(url.path)")
                 }
                 require(preview.representations.map(\.pixelsWide).sorted() == [64, 128, 256, 256],
                         "Unexpected preview sizes for \(url.path)")
+                require(selected.representations.count == image.representations.count, "Incomplete selected icon")
                 let reps = image.representations.map { "\(Int($0.size.width))pt/\($0.pixelsWide)px" }.sorted()
                 require(image.size == NSSize(width: 512, height: 512) && reps == expectedReps,
                         "Wrong 1× or 2× point sizes in \(url.path): \(reps)")
@@ -46,6 +80,10 @@ struct AppKitChecks {
                         fatalError("Invalid representation \(index) of \(url.lastPathComponent)")
                     }
                     digest.update(data: bytes as Data)
+                    let selectedRep = selected.representations.first { $0.size == rep.size && $0.pixelsWide == rep.pixelsWide }
+                    let bitmap = selectedRep?.cgImage(forProposedRect: nil, context: nil, hints: nil)
+                    require(bitmap?.dataProvider?.data as Data? == bytes as Data,
+                            "Selected icon differs from cold load at \(rep.size.width) pt / \(rep.pixelsWide) px")
                     let size = icon.width
                     context.draw(icon, in: CGRect(x: 0, y: 0, width: size, height: size))
                     let pixels = context.data!.assumingMemoryBound(to: UInt8.self)
@@ -60,9 +98,9 @@ struct AppKitChecks {
             }
         }
         let actual = digest.finalize().map { String(format: "%02x", $0) }.joined()
-        require(actual == "59bdecec409023431685d891f8d3541b201b5bc1a08b6a9d7d5c03fd961cbaa6",
+        require(actual == "9cf8a0d31fabd226e60496c7d4014114887cb03aa5c19643d2d12be773fc26c0",
                 "Decoded icon pixels changed: \(actual)")
-        print("PASS: 160 byte-identical icon representations with centered 1×/2× sizes")
+        print("PASS: default icon layers, 10 legacy sizes and 80 pixel-verified color representations")
     }
 
     @MainActor static func checkFinderIcon(resources: URL) throws {
@@ -80,7 +118,7 @@ struct AppKitChecks {
         try fm.createDirectory(at: folder, withIntermediateDirectories: true)
         let info = ["CFBundleIdentifier": id, "CFBundlePackageType": "APPL"]
         try PropertyListEncoder().encode(info).write(to: contents.appendingPathComponent("Info.plist"))
-        for variant in [AppIconVariant.classic, .neon, .bloom] {
+        for variant in [AppIconVariant.orange, .pink] {
             let name = variant.resourceName + ".bin"
             try fm.copyItem(at: resources.appendingPathComponent("AppIcons/" + name),
                             to: folder.appendingPathComponent(name))
@@ -88,28 +126,30 @@ struct AppKitChecks {
         let bundle = Bundle(url: app)!
         let file = app.appendingPathComponent("Icon\r")
         let initial = AppIconController(bundle: bundle, defaults: defaults)
-        let preview = initial.image(for: .neon, preview: true)
-        require(initial.image(for: .neon, preview: true) === preview, "Preview was decoded twice")
-        let full = initial.apply(.neon, userInitiated: true)
+        let preview = initial.image(for: .orange, preview: true)
+        require(initial.image(for: .orange, preview: true) === preview, "Preview was decoded twice")
+        let full = initial.apply(.orange, userInitiated: true)
         require(full !== preview && full.representations.count == 10, "Preview used for Finder")
-        require(initial.image(for: .neon, preview: true) === full, "Full image did not replace preview")
+        require(preview.representations.allSatisfy { rep in full.representations.contains { $0 === rep } },
+                "Selecting a color decoded its preview bitmaps again")
+        require(initial.image(for: .orange, preview: true) === full, "Full image did not replace preview")
         require(!initial.needsRetry && fm.fileExists(atPath: file.path), "Failed to install a custom icon")
         let attributes = try fm.attributesOfItem(atPath: file.path)
         let relaunched = AppIconController(bundle: bundle, defaults: defaults)
-        relaunched.apply(.neon)
+        relaunched.apply(.orange)
         let afterLaunch = try fm.attributesOfItem(atPath: file.path)
         require(!relaunched.needsRetry && attributes[.modificationDate] as? Date == afterLaunch[.modificationDate] as? Date,
                 "Unchanged icon was rewritten on relaunch")
-        relaunched.apply(.bloom, userInitiated: true)
+        relaunched.apply(.pink, userInitiated: true)
         require(!relaunched.needsRetry, "Could not switch alternate icons")
-        relaunched.apply(.classic, userInitiated: true)
+        relaunched.apply(.green, userInitiated: true)
         require(!relaunched.needsRetry && !fm.fileExists(atPath: file.path), "Could not restore the system default")
-        relaunched.apply(.neon)
+        relaunched.apply(.orange)
         require(!relaunched.needsRetry && fm.fileExists(atPath: file.path), "Missing icon was not reapplied")
         try fm.setAttributes([.modificationDate: Date.distantPast], ofItemAtPath: file.path)
-        relaunched.apply(.classic)
+        relaunched.apply(.green)
         require(relaunched.needsRetry && fm.fileExists(atPath: file.path), "External icon was removed on launch")
-        relaunched.apply(.classic, userInitiated: true)
+        relaunched.apply(.green, userInitiated: true)
         require(!relaunched.needsRetry && !fm.fileExists(atPath: file.path), "Explicit reset failed")
         print("PASS: Finder icon switch, relaunch, replacement, external edit and reset")
     }
@@ -219,7 +259,7 @@ struct AppKitChecks {
         checkHeatmap()
         if let path = CommandLine.arguments.dropFirst().first {
             let resources = URL(fileURLWithPath: path)
-            checkAppIcons(resources: resources)
+            try checkAppIcons(resources: resources)
             try checkFinderIcon(resources: resources)
         }
         let page = URL(string: "https://github.com/Goonwb/MenuWish/releases/tag/v0.1.3")!
