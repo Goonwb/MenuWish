@@ -213,7 +213,7 @@ enum UpdateDownload {
             try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: scriptURL.path)
 
             let logURL = try updatesCacheRoot().appendingPathComponent("last-update.log")
-            let appSupportDir = UsageMilestoneStore.defaultAppSupportDirectory.path
+            let appSupportDir = AppStateStore.defaultAppSupportDirectory.path
             let parentPID = String(ProcessInfo.processInfo.processIdentifier)
             let consoleUser = NSUserName()
             let scriptArgs = [

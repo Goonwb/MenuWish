@@ -139,13 +139,12 @@ private enum AppText {
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDelegate {
     private enum SidebarTab: String, CaseIterable {
-        case general, actions, milestones
+        case general, actions
 
         var title: String {
             switch self {
             case .general: AppText.localized("通用", "General")
             case .actions: AppText.localized("菜单功能", "Menu Actions")
-            case .milestones: AppText.localized("里程碑", "Milestones")
             }
         }
 
@@ -153,7 +152,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             switch self {
             case .general: "gearshape"
             case .actions: "list.bullet.rectangle"
-            case .milestones: "flag"
             }
         }
     }
@@ -166,7 +164,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     private var statusItem: NSStatusItem?
     private var statusMenuAuthorizationItem: NSMenuItem?
     private let preferences = MenuWishPreferences.store()
-    private let usageMilestones = UsageMilestoneStore()
+    private let appState = AppStateStore()
     private var currentTab: SidebarTab = .general
     private var reorderSheet: NSWindow?
     private var draftLayout = MenuLayout()
@@ -189,6 +187,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     }
     private var contentContainer: NSView?
     private var sidebarButtons: [SidebarTab: SelectionButton] = [:]
+    private weak var iconSyncHint: NSTextField?
     private var iconVariantCells: [SelectionButton] = []
     private var preferenceSwitches: [String: NSSwitch] = [:]
     private var preferenceRows: [String: NSView] = [:]
@@ -243,10 +242,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     func applicationDidFinishLaunching(_ notification: Notification) {
         preferences.register(defaults: MenuWishPreferences.registeredDefaults)
         MenuWishPreferences.mirrorValues(from: preferences)
-        usageMilestones.handleAppLaunch(currentVersion: currentVersionString)
+        appState.handleAppLaunch(currentVersion: currentVersionString)
         applyAppearancePreference()
-        appIcons.apply(usageMilestones.selectedIconVariant)
-        NotificationCenter.default.addObserver(self, selector: #selector(dayChanged), name: .NSCalendarDayChanged, object: nil)
+        appIcons.apply(appState.selectedIconVariant)
         registerFinderExtension()
         if canUseUserNotifications {
             UNUserNotificationCenter.current().delegate = self
@@ -271,7 +269,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
 
     func applicationDidBecomeActive(_ notification: Notification) {
         applyAuthorizationStatus(finderExtensionEnabled)
-        refreshUsageMilestonesUI()
+        refreshSidebarAndUsage()
     }
 
     private func showWindow() {
@@ -283,7 +281,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         window?.center()
         refreshPreferenceControls()
         refreshAuthorizationStatus()
-        refreshUsageMilestonesUI()
+        refreshSidebarAndUsage()
         window?.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
     }
@@ -480,7 +478,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     }
 
     private func selectSidebarTab(_ tab: SidebarTab) {
-        let enteringMilestones = tab == .milestones && currentTab != tab
         currentTab = tab
 
         refreshSidebarSelectionAppearance()
@@ -523,8 +520,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             content = generalContentView()
         case .actions:
             content = actionsContentView()
-        case .milestones:
-            content = milestonesContentView()
         }
 
         content.translatesAutoresizingMaskIntoConstraints = false
@@ -558,7 +553,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         contentContainer.layoutSubtreeIfNeeded()
         scrollView.contentView.scroll(to: .zero)
         scrollView.reflectScrolledClipView(scrollView.contentView)
-        if enteringMilestones { usageHeatmap?.animateEntrance() }
     }
 
     private func refreshSidebarSelectionAppearance() {
@@ -587,11 +581,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     }
 
     private let appIcons = AppIconController()
-    private weak var usageHeatmap: UsageHeatmapView?
-    private var displayedUsage: (count: Int, day: Date)?
 
     private func activeApplicationIconImage() -> NSImage {
-        appIcons.image(for: usageMilestones.selectedIconVariant)
+        appIcons.image(for: appState.selectedIconVariant)
     }
 
     private func sidebarView() -> NSView {
@@ -662,7 +654,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             navStack.trailingAnchor.constraint(equalTo: sidebar.trailingAnchor, constant: -18)
         ])
 
-        refreshUsageMilestonesUI()
+        refreshSidebarAndUsage()
         return sidebar
     }
 
@@ -755,6 +747,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             languageRow
         ])
 
+        let iconSection = sectionTitle(AppText.localized("应用图标", "App Icon"))
+        let iconPanel = appIconPanel()
         let versionRow = settingsVersionRow(
             symbol: "info.circle",
             title: AppText.localized("当前版本", "Current Version"),
@@ -771,7 +765,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         let starRow = settingsButtonRow(
             symbol: "github",
             title: AppText.localized("喜欢 MenuWish 吗？", "Enjoying MenuWish?"),
-            detail: usageMilestones.starRowDetail(isEnglish: AppText.isEnglish),
+            detail: appState.starRowDetail(isEnglish: AppText.isEnglish),
             buttonTitle: AppText.localized("点个 Star", "Star"),
             action: #selector(openGitHubProfile)
         )
@@ -786,7 +780,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
 
         var views: [NSView] = []
         var bannerView: NSView?
-        if usageMilestones.shouldShowPostUpdateBanner(for: currentVersionString) {
+        if appState.shouldShowPostUpdateBanner(for: currentVersionString) {
             let banner = postUpdateWelcomeBanner()
             bannerView = banner
             views.append(banner)
@@ -796,6 +790,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             statusPanel,
             preferencesSection,
             preferencesPanel,
+            iconSection,
+            iconPanel,
             projectSection,
             projectPanel
         ])
@@ -812,6 +808,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         stack.setCustomSpacing(24, after: statusPanel)
         stack.setCustomSpacing(10, after: preferencesSection)
         stack.setCustomSpacing(24, after: preferencesPanel)
+        stack.setCustomSpacing(10, after: iconSection)
+        stack.setCustomSpacing(24, after: iconPanel)
         stack.setCustomSpacing(10, after: projectSection)
         stack.translatesAutoresizingMaskIntoConstraints = false
 
@@ -822,121 +820,36 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         return stack
     }
 
-    private func milestonesContentView() -> NSView {
-        _ = usageMilestones.syncExtensionUsage()
-        let isEnglish = AppText.isEnglish
-        let countCard = milestoneCountCard(isEnglish: isEnglish)
-
-        let iconsSection = sectionTitle(AppText.localized("图标收藏", "Icon Collection"))
-        let progress = "\(usageMilestones.unlockedIconCount) / \(AppIconVariant.allCases.count)"
-        let unlocked = NSTextField(labelWithString: isEnglish ? "\(progress) unlocked" : "已解锁 \(progress)")
-        unlocked.font = .monospacedDigitSystemFont(ofSize: 12, weight: .medium)
-        unlocked.textColor = .secondaryLabelColor
-        if appIcons.needsRetry {
-            unlocked.stringValue = AppText.localized("系统图标未同步，点按所选图标重试", "Icon not synced. Click the selected icon to retry.")
-            unlocked.textColor = .systemOrange
-        }
-        unlocked.translatesAutoresizingMaskIntoConstraints = false
-        iconsSection.addSubview(unlocked)
-        unlocked.trailingAnchor.constraint(equalTo: iconsSection.trailingAnchor, constant: -6).isActive = true
-        unlocked.centerYAnchor.constraint(equalTo: iconsSection.centerYAnchor).isActive = true
-
-        let stack = NSStackView(views: [countCard, iconsSection, appIconsCollectionCard(isEnglish: isEnglish)])
-        stack.orientation = .vertical
-        stack.alignment = .width
-        stack.spacing = 10
-        stack.setCustomSpacing(20, after: countCard)
-        stack.widthAnchor.constraint(equalToConstant: contentWidth).isActive = true
-        return stack
-    }
-
-    private func milestoneCountCard(isEnglish: Bool) -> NSView {
-        let card = plainCard(height: 170, cornerRadius: 16, fixedWidth: contentWidth)
-        let total = usageMilestones.totalActionCount
-        let window = UsageActivity()
-        displayedUsage = (total, window.today)
-        let heatmap = UsageHeatmapView(activity: window, counts: usageMilestones.currentSnapshot.daily,
-                                       accent: brandIconGreen, isEnglish: isEnglish)
-        usageHeatmap = heatmap
-        let title = NSTextField(labelWithString: isEnglish ? "Total uses" : "累计使用")
-        title.font = .systemFont(ofSize: 13, weight: .medium)
-        title.textColor = .secondaryLabelColor
-        let number = NSTextField(labelWithString: total.formatted())
-        number.font = .monospacedDigitSystemFont(ofSize: 26, weight: .bold)
-        number.textColor = brandIconGreen
-        let unit = NSTextField(labelWithString: isEnglish ? "" : "次")
-        unit.font = title.font
-        unit.textColor = title.textColor
-        let count = NSStackView(views: [title, number, unit])
-        count.alignment = .lastBaseline
-        count.spacing = 5
-        count.setCustomSpacing(9, after: title)
-
-        let goal = NSTextField(labelWithString: "")
-        goal.font = .systemFont(ofSize: 12, weight: .medium)
-        goal.textColor = .secondaryLabelColor
-        let reward = NSImageView()
-        reward.imageScaling = .scaleProportionallyUpOrDown
-        if let next = usageMilestones.nextIconToUnlock {
-            let remaining = next.unlockThreshold - total
-            let name = next.title(isEnglish: isEnglish)
-            goal.stringValue = isEnglish
-                ? "\(remaining) more \(remaining == 1 ? "use" : "uses") to unlock \(name)"
-                : "再用 \(remaining) 次解锁「\(name)」"
-            reward.image = appIcons.image(for: next, preview: true)
-        } else {
-            goal.stringValue = isEnglish ? "Collection complete" : "已集齐全部图标"
-            reward.image = NSImage(systemSymbolName: "checkmark.seal.fill", accessibilityDescription: nil)
-            reward.contentTintColor = brandIconGreen
-        }
-        let target = NSStackView(views: [goal, reward])
-        target.spacing = 5
-        for view in [count, target, heatmap] {
-            view.translatesAutoresizingMaskIntoConstraints = false
-            card.addSubview(view)
-        }
-        NSLayoutConstraint.activate([
-            count.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 20),
-            count.centerYAnchor.constraint(equalTo: card.topAnchor, constant: 28),
-            target.centerYAnchor.constraint(equalTo: count.centerYAnchor),
-            target.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -18),
-            target.leadingAnchor.constraint(greaterThanOrEqualTo: count.trailingAnchor, constant: 10),
-            reward.widthAnchor.constraint(equalToConstant: 36),
-            reward.heightAnchor.constraint(equalTo: reward.widthAnchor),
-            heatmap.centerXAnchor.constraint(equalTo: card.centerXAnchor),
-            heatmap.topAnchor.constraint(equalTo: card.topAnchor, constant: 53)
-        ])
-        return card
-    }
-
-    private func appIconsCollectionCard(isEnglish: Bool) -> NSView {
+    private func appIconPanel() -> NSView {
         let card = plainCard(height: nil, cornerRadius: 16, fixedWidth: contentWidth)
-        let variants = AppIconVariant.allCases
-        let columns = 4
-        let grid = NSStackView()
-        grid.orientation = .vertical
-        grid.alignment = .width
-        grid.spacing = 8
-        grid.translatesAutoresizingMaskIntoConstraints = false
-        for start in stride(from: 0, to: variants.count, by: columns) {
-            let cells = variants[start...].prefix(columns).map { appIconVariantCell($0, isEnglish: isEnglish) }
-            let row = NSStackView(views: cells)
-            row.distribution = .fillEqually
-            row.spacing = grid.spacing
-            grid.addArrangedSubview(row)
-            row.widthAnchor.constraint(equalTo: grid.widthAnchor).isActive = true
-        }
-        card.addSubview(grid)
+        let row = NSStackView(views: AppIconVariant.allCases.map(appIconVariantCell))
+        row.distribution = .fillEqually
+        row.spacing = 8
+        let hint = NSTextField(labelWithString: AppText.localized(
+            "系统图标未同步，点按所选图标重试", "Icon not synced. Click the selected icon to retry."
+        ))
+        hint.textColor = .systemOrange
+        hint.font = .systemFont(ofSize: 12)
+        hint.isHidden = !appIcons.needsRetry
+        iconSyncHint = hint
+        let panel = NSStackView(views: [row, hint])
+        panel.orientation = .vertical
+        panel.alignment = .width
+        panel.translatesAutoresizingMaskIntoConstraints = false
+        card.addSubview(panel)
         NSLayoutConstraint.activate([
-            grid.topAnchor.constraint(equalTo: card.topAnchor, constant: 12),
-            grid.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -12),
-            grid.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 12),
-            grid.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -12)
+            row.widthAnchor.constraint(equalTo: panel.widthAnchor),
+            panel.topAnchor.constraint(equalTo: card.topAnchor, constant: 8),
+            panel.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -8),
+            panel.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 10),
+            panel.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -10)
         ])
         return card
     }
 
     private func styleIconVariantCell(_ cell: SelectionButton) {
+        cell.isSelected = cell.identifier?.rawValue == appState.selectedIconVariant.rawValue
+        cell.setAccessibilityValue(cell.isSelected ? AppText.localized("使用中", "Active") : "")
         cell.selectedBorderColor = brandIconGreen
         cell.selectedBackgroundColor = brandIconGreen.withAlphaComponent(usesDarkAppearance ? 0.14 : 0.075)
         let ink: NSColor = usesDarkAppearance ? .white : .black
@@ -946,81 +859,47 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         cell.updateAppearance()
     }
 
-    private func appIconVariantCell(_ variant: AppIconVariant, isEnglish: Bool) -> NSView {
-        let total = usageMilestones.totalActionCount
-        let enabled = usageMilestones.canSelectIcon(variant)
-        let selected = variant == usageMilestones.selectedIconVariant
-        let title = variant.title(isEnglish: isEnglish)
+    private func appIconVariantCell(_ variant: AppIconVariant) -> SelectionButton {
+        let title = variant.title(isEnglish: AppText.isEnglish)
         let cell = SelectionButton(title: "", target: self, action: #selector(iconVariantSelected(_:)))
         cell.identifier = NSUserInterfaceItemIdentifier(variant.rawValue)
         cell.setAccessibilityLabel(title)
         cell.isBordered = false
-        cell.isEnabled = enabled
         cell.wantsLayer = true
         cell.layer?.cornerRadius = 12
         cell.layer?.cornerCurve = .continuous
-        cell.isSelected = selected
         iconVariantCells.append(cell)
         styleIconVariantCell(cell)
 
         let icon = NSImageView(image: appIcons.image(for: variant, preview: true))
         icon.imageScaling = .scaleProportionallyUpOrDown
-        icon.alphaValue = enabled ? 1 : 0.55
         let name = NSTextField(labelWithString: title)
-        name.font = .systemFont(ofSize: 12, weight: selected ? .semibold : .medium)
-        name.textColor = selected ? .labelColor : .secondaryLabelColor
-        name.lineBreakMode = .byTruncatingTail
-
-        let status = NSTextField(labelWithString: "")
-        status.font = .systemFont(ofSize: 10.5, weight: selected ? .semibold : .regular)
-        status.textColor = selected ? brandIconGreen : .secondaryLabelColor
-        let caption = NSStackView(views: [status])
-        if !enabled {
-            let lock = NSImageView()
-            lock.image = NSImage(systemSymbolName: "lock.fill", accessibilityDescription: nil)
-            lock.symbolConfiguration = .init(pointSize: 9, weight: .semibold)
-            lock.contentTintColor = .secondaryLabelColor
-            caption.insertArrangedSubview(lock, at: 0)
-            caption.spacing = 3
-            status.font = .monospacedDigitSystemFont(ofSize: 10.5, weight: .regular)
-            status.stringValue = isEnglish ? "\(variant.unlockThreshold) uses" : "\(variant.unlockThreshold) 次解锁"
-            let remaining = variant.unlockThreshold - total
-            cell.toolTip = isEnglish ? "\(remaining) more \(remaining == 1 ? "use" : "uses") to unlock" : "再使用 \(remaining) 次即可解锁"
-            cell.setAccessibilityHelp(cell.toolTip)
-        } else {
-            status.stringValue = selected ? AppText.localized("使用中", "Active") : AppText.localized("已解锁", "Unlocked")
-        }
-
-        cell.setAccessibilityValue(status.stringValue)
-        let stack = NSStackView(views: [icon, name, caption])
+        name.font = .systemFont(ofSize: 12, weight: .medium)
+        let stack = NSStackView(views: [icon, name])
         stack.orientation = .vertical
         stack.alignment = .centerX
-        stack.spacing = 3
-        stack.setCustomSpacing(5, after: icon)
+        stack.spacing = 2
         stack.translatesAutoresizingMaskIntoConstraints = false
         cell.addSubview(stack)
         NSLayoutConstraint.activate([
-            cell.heightAnchor.constraint(equalToConstant: 140),
-            stack.topAnchor.constraint(equalTo: cell.topAnchor, constant: 10),
+            cell.heightAnchor.constraint(equalToConstant: 86),
             stack.centerXAnchor.constraint(equalTo: cell.centerXAnchor),
-            stack.widthAnchor.constraint(lessThanOrEqualTo: cell.widthAnchor, constant: -16),
-            icon.widthAnchor.constraint(equalToConstant: 82),
-            icon.heightAnchor.constraint(equalToConstant: 82)
+            stack.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
+            icon.widthAnchor.constraint(equalToConstant: 58),
+            icon.heightAnchor.constraint(equalTo: icon.widthAnchor)
         ])
         return cell
     }
 
     @objc private func iconVariantSelected(_ sender: NSButton) {
-        guard let raw = sender.identifier?.rawValue,
-              let variant = AppIconVariant(rawValue: raw),
-              variant != usageMilestones.selectedIconVariant || appIcons.needsRetry,
-              usageMilestones.selectIconVariant(variant) else {
-            return
-        }
+        guard let raw = sender.identifier?.rawValue, let variant = AppIconVariant(rawValue: raw),
+              variant != appState.selectedIconVariant || appIcons.needsRetry else { return }
+        appState.selectIconVariant(variant)
         let icon = appIcons.apply(variant, userInitiated: true)
         sidebarIconButton?.image = icon
+        iconVariantCells.forEach(styleIconVariantCell)
+        iconSyncHint?.isHidden = !appIcons.needsRetry
         animateSidebarIcon(wiggle: false)
-        reloadPreservingScroll()
     }
 
     private func autoUpdateToggleRow() -> NSView {
@@ -2867,7 +2746,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         updateStringPreference(from: sender)
         configureApplicationMenu()
         configureStatusItem()
-        refreshUsageMilestonesUI()
+        refreshSidebarAndUsage()
         reloadPreservingScroll()
     }
 
@@ -2954,6 +2833,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             stylePostUpdateBanner()
             switch currentTab {
             case .general:
+                iconVariantCells.forEach(styleIconVariantCell)
                 versionBadge?.layer?.backgroundColor = versionBadgeBackgroundColor.cgColor
                 versionBadge?.layer?.borderColor = versionBadgeBorderColor.cgColor
                 versionBadgeLabel?.textColor = .controlAccentColor
@@ -2961,9 +2841,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             case .actions:
                 renderMenuPreview()
                 renderSheetList()
-            case .milestones:
-                iconVariantCells.forEach(styleIconVariantCell)
-                usageHeatmap?.needsDisplay = true
             }
         }
     }
@@ -3353,7 +3230,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
               backgroundUpdateCheckTask == nil else {
             return
         }
-        guard force || usageMilestones.shouldPerformAutoUpdateCheck() else { return }
+        guard force || appState.shouldPerformAutoUpdateCheck() else { return }
 
         let version = currentVersionString
         backgroundUpdateCheckTask = Task { [weak self] in
@@ -3362,9 +3239,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             do {
                 let result = try await UpdateChecker.checkLatestRelease(currentVersion: version)
                 guard !Task.isCancelled else { return }
-                self.usageMilestones.recordAutoUpdateCheck()
+                self.appState.recordAutoUpdateCheck()
                 if case let .available(release) = result,
-                   self.usageMilestones.shouldNotifyUpdate(version: release.displayVersion) {
+                   self.appState.shouldNotifyUpdate(version: release.displayVersion) {
                     self.postUpdateAvailableNotification(for: release)
                 }
             } catch {
@@ -3401,7 +3278,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             )
             do {
                 try await center.add(request)
-                self?.usageMilestones.recordNotifiedUpdate(version: targetVersion)
+                self?.appState.recordNotifiedUpdate(version: targetVersion)
             } catch {
                 // Ignore notification delivery errors silently.
             }
@@ -3444,7 +3321,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     }
 
     @objc private func dismissPostUpdateBanner() {
-        usageMilestones.dismissPostUpdateBanner(for: currentVersionString)
+        appState.dismissPostUpdateBanner(for: currentVersionString)
         guard let banner = postUpdateBanner, !banner.isHidden else { return }
         NSAnimationContext.runAnimationGroup({ context in
             context.duration = 0.18
@@ -3587,12 +3464,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         )
     }
 
-    @objc private func dayChanged(_ notification: Notification) {
-        if currentTab == .milestones { refreshUsageMilestonesUI() }
-    }
-
-    private func refreshUsageMilestonesUI() {
-        let updatedCount = usageMilestones.syncExtensionUsage()
+    private func refreshSidebarAndUsage() {
+        appState.syncExtensionUsage()
         let isEnglish = AppText.isEnglish
         if let button = sidebarMetaButton {
             if isSidebarEasterEggActive {
@@ -3604,11 +3477,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             }
             styleSidebarMetaButton()
         }
-        starDetailLabel?.stringValue = usageMilestones.starRowDetail(isEnglish: isEnglish)
-        if currentTab == .milestones,
-           displayedUsage?.count != updatedCount || displayedUsage?.day != Calendar.current.startOfDay(for: Date()) {
-            reloadCurrentTab()
-        }
+        starDetailLabel?.stringValue = appState.starRowDetail(isEnglish: isEnglish)
     }
 
     @objc private func sidebarMetaClicked() {
@@ -3675,7 +3544,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
 
     private func revealSidebarEasterEgg() {
         isSidebarEasterEggActive = true
-        refreshUsageMilestonesUI()
+        refreshSidebarAndUsage()
         if let button = sidebarMetaButton {
             button.alphaValue = 0.2
             NSAnimationContext.runAnimationGroup { context in
@@ -3689,7 +3558,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             MainActor.assumeIsolated {
                 guard let self else { return }
                 self.isSidebarEasterEggActive = false
-                self.refreshUsageMilestonesUI()
+                self.refreshSidebarAndUsage()
             }
         }
         sidebarEasterEggHideWorkItem = hideItem
@@ -3767,8 +3636,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         do {
             _ = try NewFileCreator.create(kind, in: folderURL,
                 templates: Bundle.main.resourceURL?.appendingPathComponent("Templates"))
-            usageMilestones.recordMainAppAction(.fileCreated)
-            refreshUsageMilestonesUI()
+            appState.recordMainAppAction(.fileCreated)
+            refreshSidebarAndUsage()
         } catch {
             showNativeAlert(
                 title: AppText.localized("无法新建文件", "Unable to Create File"),
@@ -3785,8 +3654,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
 
         do {
             try task.run()
-            usageMilestones.recordMainAppAction(.terminalOpened)
-            refreshUsageMilestonesUI()
+            appState.recordMainAppAction(.terminalOpened)
+            refreshSidebarAndUsage()
         } catch {
             NSLog("MenuWish fallback terminal failed: \(error.localizedDescription)")
         }
