@@ -8,10 +8,10 @@ icon = defines["icon"]
 format = "ULMO"
 filesystem = "HFS+"
 # Leave room for Finder's title/path/status bars when user preferences show them.
-window_rect = ((180, 160), (660, 400))
-icon_locations = {"MenuWish.app": (180, 220), "Applications": (480, 220)}
-icon_size = 104
-text_size = 14
+window_rect = ((180, 160), (600, 360))
+icon_locations = {"MenuWish.app": (160, 151), "Applications": (426, 151)}
+icon_size = 120
+text_size = 13
 default_view = "icon-view"
 arrange_by = None
 grid_spacing = 80
