@@ -4,7 +4,8 @@ files = [(defines["app"], "MenuWish.app")]
 symlinks = {"Applications": "/Applications"}
 background = defines["background"]
 icon = defines["icon"]
-format = "UDZO"
+# LZMA compresses the repeated high-resolution icon data in Xcode's asset catalog.
+format = "ULMO"
 filesystem = "HFS+"
 # Leave room for Finder's title/path/status bars when user preferences show them.
 window_rect = ((180, 160), (660, 400))

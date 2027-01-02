@@ -36,4 +36,6 @@ arrow.lineJoinStyle = .round
 accent.withAlphaComponent(0.6).setStroke()
 arrow.stroke()
 NSGraphicsContext.restoreGraphicsState()
-try bitmap.tiffRepresentation!.write(to: URL(fileURLWithPath: CommandLine.arguments[1]))
+// PackBits keeps repeated pixels easy for the DMG's LZMA compressor to find.
+try bitmap.representation(using: .tiff, properties: [.compressionMethod: NSBitmapImageRep.TIFFCompression.packBits.rawValue])!
+    .write(to: URL(fileURLWithPath: CommandLine.arguments[1]))

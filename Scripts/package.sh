@@ -30,7 +30,7 @@ cp -R "$APP_PATH" "$STAGING_DIR/$DIST_APP_NAME"
 codesign --verify --deep --strict "$STAGING_DIR/$DIST_APP_NAME"
 
 echo "Creating $ZIP_PATH..."
-ditto -c -k --sequesterRsrc --keepParent "$STAGING_DIR/$DIST_APP_NAME" "$STAGING_DIR/MenuWish.zip"
+ditto -c -k --zlibCompressionLevel 9 --norsrc --keepParent "$STAGING_DIR/$DIST_APP_NAME" "$STAGING_DIR/MenuWish.zip"
 
 # Keep packaging dependencies local to build/; no global Python changes.
 PACKAGE_ENV="$BUILD_DIR/package-venv"
