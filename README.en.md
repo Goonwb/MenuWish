@@ -34,10 +34,10 @@
 
 ### General
 
-Show MenuWish in the menu bar, the Dock, both, or neither. In Hidden mode, MenuWish quits when you close the last window. Reopen settings via Spotlight. Finder actions still launch the app on demand. Language and appearance can follow your Mac’s settings. Under App Icon, choose Green Apple, Tangerine, Sky, Wisteria, or Peach.
+Show MenuWish in the menu bar, the Dock, both, or neither. In Hidden mode, MenuWish quits when you close the last window. Reopen settings via Spotlight. Finder actions still launch the app on demand. Language and appearance can follow your Mac’s settings.
 
 <p align="center">
-  <img src="docs/images/general-en.webp" alt="Finder extension status, app preferences, and five icon colors" width="820">
+  <img src="docs/images/general-en.webp" alt="Finder extension status, app preferences, and update settings" width="820">
 </p>
 
 ### Menu Actions
@@ -46,6 +46,14 @@ Choose which actions to show and in what order. List them directly in Finder’s
 
 <p align="center">
   <img src="docs/images/actions-en.webp" alt="Combined Finder menu preview and individual action switches" width="820">
+</p>
+
+### Milestones
+
+The heatmap shows the last 365 days. Classic Emerald is available from the start. Your all-time usage count unlocks the other seven icons. Usage data stays on your Mac.
+
+<p align="center">
+  <img src="docs/images/milestones-en.webp" alt="Yearly usage heatmap and all 8 app icons unlocked" width="820">
 </p>
 
 ## Installation and setup

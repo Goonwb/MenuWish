@@ -34,10 +34,10 @@
 
 ### 通用
 
-MenuWish 可显示在菜单栏、Dock 或两者中，也可完全隐藏。完全隐藏时，关闭最后一个窗口即退出主程序，可通过聚焦搜索重新打开设置。Finder 操作仍可按需启动主程序。语言和外观均可跟随系统。可在「应用图标」中自由切换青苹果、柑橘、晴空、紫藤和蜜桃五种配色。
+MenuWish 可显示在菜单栏、Dock 或两者中，也可完全隐藏。完全隐藏时，关闭最后一个窗口即退出主程序，可通过聚焦搜索重新打开设置。Finder 操作仍可按需启动主程序。语言和外观均可跟随系统。
 
 <p align="center">
-  <img src="docs/images/general-zh-CN.webp" alt="Finder 扩展授权状态、应用偏好与五种图标配色" width="820">
+  <img src="docs/images/general-zh-CN.webp" alt="Finder 扩展授权状态、应用偏好与更新设置" width="820">
 </p>
 
 ### 菜单功能
@@ -46,6 +46,14 @@ MenuWish 可显示在菜单栏、Dock 或两者中，也可完全隐藏。完全
 
 <p align="center">
   <img src="docs/images/actions-zh-CN.webp" alt="合并模式下的 Finder 右键菜单预览和各项功能开关" width="820">
+</p>
+
+### 里程碑
+
+热力图展示最近 365 天的使用记录。翡翠原版默认可用，另外 7 款图标按首次使用以来的累计次数解锁。使用统计仅保存在本机。
+
+<p align="center">
+  <img src="docs/images/milestones-zh-CN.webp" alt="近一年使用热力图和已全部解锁的 8 款应用图标" width="820">
 </p>
 
 ## 安装与授权
